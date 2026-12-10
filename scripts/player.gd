@@ -52,7 +52,10 @@ const SQUISH_R := 0.29  # flattened collision sphere radius while holding Down
 @export_group("Forms")
 @export var hard_gravity := 46.0
 @export var hard_max_fall := 24.0
-@export var hard_roll_speed := 3.2
+@export var hard_roll_speed := 4.0
+@export var hard_accel := 2.6        # 硬化 is a slick pebble: slow to get going...
+@export var hard_friction := 0.45     # ...and it barely slows down on its own
+@export var hard_brake := 3.2         # pushing against the slide
 @export var elastic_roll_speed := 5.4
 @export var elastic_restitution := 0.84
 @export_group("Slopes")
@@ -1122,7 +1125,8 @@ func _elastic_contact(pre: Vector3, cn: Vector3, into: float, collider: Object) 
 	return true
 
 
-## 硬化: a heavy stone ball. No gripping, no bouncing, rolls and rams.
+## 硬化: a slick, polished stone. Nothing grips: it slides on every surface, keeps
+## its momentum, and is hard to steer or stop. No bouncing; it rams.
 func _hard_move(delta: float, input: Vector2) -> void:
 	_update_squish(delta, false)
 	var ramp := Vector3.ZERO if _tent_state == Tent.ATTACHED or velocity.y > 2.0 else _slope_below()
@@ -1138,7 +1142,7 @@ func _hard_move(delta: float, input: Vector2) -> void:
 		# On a ramp the stone rolls downhill and gathers speed; pushing uphill is too
 		# weak to climb it without a run-up.
 		var s := _ramp_s if was_ramp else v0.dot(along)
-		s += hard_gravity * hard_slope_pull * ramp.x * delta + input.x * 6.0 * delta
+		s += hard_gravity * hard_slope_pull * ramp.x * delta + input.x * 3.0 * delta
 		_ramp_s = clampf(s, -hard_max_roll, hard_max_roll)
 		# Purely along the ramp: pressing into it would turn into a sideways shove,
 		# since move_and_slide drops the into-floor part. floor_snap keeps it on.
@@ -1147,12 +1151,19 @@ func _hard_move(delta: float, input: Vector2) -> void:
 		# Rolled off the ramp onto flat ground: carry the whole speed on.
 		velocity.x = signf(v0.x) * absf(_ramp_s)
 	elif on_f:
-		var acc := 10.0 if input.x != 0.0 else 5.0
-		if absf(velocity.x) > hard_roll_speed and signf(input.x) == signf(velocity.x):
-			acc = 4.0  # still rolling on from a ramp: holding the same way doesn't brake
-		velocity.x = move_toward(velocity.x, input.x * hard_roll_speed, acc * delta)
+		# Slick: no grip, so the slide carries on and the input only nudges it.
+		var vx := velocity.x
+		if input.x == 0.0:
+			vx = move_toward(vx, 0.0, hard_friction * delta)
+		elif vx != 0.0 and signf(input.x) != signf(vx):
+			vx = move_toward(vx, 0.0, hard_brake * delta)
+		elif absf(vx) < hard_roll_speed:
+			vx = move_toward(vx, input.x * hard_roll_speed, hard_accel * delta)
+		else:
+			vx = move_toward(vx, 0.0, hard_friction * delta)  # faster than a push: just coast
+		velocity.x = vx
 	elif input.x != 0.0:
-		velocity.x = move_toward(velocity.x, input.x * air_speed * 0.6, air_accel * 0.4 * delta)
+		velocity.x = move_toward(velocity.x, input.x * air_speed * 0.6, air_accel * 0.2 * delta)
 	if input.x != 0.0:
 		facing = 1 if input.x > 0.0 else -1
 	up_direction = Vector3.UP
@@ -1161,6 +1172,17 @@ func _hard_move(delta: float, input: Vector2) -> void:
 	var pre := velocity
 	_recent_speed = maxf(_recent_speed, pre.length())
 	move_and_slide()
+	if on_f and not _on_ramp and _tent_state != Tent.ATTACHED and absf(pre.x) > 0.3 \
+			and absf(velocity.x) < absf(pre.x) * 0.5:
+		# Slick: a small floor-angled lip (a basin rim, a seam) doesn't stop the slide dead;
+		# the speed is turned along the lip so the stone rides up and over it.
+		for i in get_slide_collision_count():
+			var ln := get_slide_collision(i).get_normal()
+			ln.z = 0.0
+			if ln.y > 0.6 and ln.y < 0.98 and ln.x * pre.x < 0.0:
+				ln = ln.normalized()
+				velocity = Vector3(ln.y, -ln.x, 0.0) * signf(pre.x) * maxf(absf(pre.x), 1.6) * 0.92
+				break
 	if _on_ramp and _tent_state != Tent.ATTACHED:
 		# Keep only the speed it really made along the ramp (a wall stops it).
 		var real := get_real_velocity().dot(along)

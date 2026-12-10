@@ -123,17 +123,19 @@ void fragment() {
 		EMISSION += (rim_color.rgb * fresnel * 0.35 + vec3(1.0) * hl * 0.25) * bouncy * glow;
 		ALPHA = mix(ALPHA, clamp(mix(0.62, 0.95, fresnel), 0.0, 1.0) * ghost_alpha, bouncy);
 	}
-	// 硬化: opaque stone shell; the light inside only shows through thin seams.
+	// 硬化: opaque, polished river-stone shell (slick, wet sheen); the light inside only shows through thin seams.
 	if (hard > 0.001) {
 		vec2 sp = v_local_p.xy * 9.0;
 		float seam = abs(sin(sp.x + sin(sp.y * 0.8) * 1.6)) * abs(sin(sp.y * 1.1 + sin(sp.x * 0.7) * 1.3));
 		float vein = 1.0 - smoothstep(0.0, 0.12, seam);
 		vec3 stone = mix(vec3(0.10, 0.12, 0.13), vec3(0.20, 0.24, 0.25), up_lit);
 		ALBEDO = mix(ALBEDO, stone, hard);
-		ROUGHNESS = mix(ROUGHNESS, 0.62, hard);
-		SPECULAR = mix(SPECULAR, 0.35, hard);
-		CLEARCOAT = mix(CLEARCOAT, 0.1, hard);
-		EMISSION = mix(EMISSION, core_color.rgb * vein * 0.55 + rim_color.rgb * fresnel * 0.06, hard);
+		ROUGHNESS = mix(ROUGHNESS, 0.16, hard);
+		SPECULAR = mix(SPECULAR, 0.7, hard);
+		CLEARCOAT = mix(CLEARCOAT, 1.0, hard);
+		CLEARCOAT_ROUGHNESS = mix(CLEARCOAT_ROUGHNESS, 0.05, hard);
+		EMISSION = mix(EMISSION, core_color.rgb * vein * 0.55 + rim_color.rgb * fresnel * 0.12
+			+ vec3(0.85, 0.95, 1.0) * (hl * 0.7 + hl_soft * 0.05 + hl2 * 0.12), hard);  // wet polished sheen
 		ALPHA = mix(ALPHA, ghost_alpha, hard);
 	}
 }
