@@ -932,6 +932,10 @@ func _decorate() -> void:
 	fauna.name = "Fauna"
 	add_child(fauna)
 	fauna.build(self)
+	var life := FormLife.new()
+	life.name = "FormLife"
+	add_child(life)
+	life.build(self)
 	_add_cave_mist()
 	_add_light_shafts()
 	_multimesh(_frond_mesh(), GRASS_MAT, fronds, frond_glow)
