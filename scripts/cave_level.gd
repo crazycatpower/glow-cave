@@ -770,11 +770,35 @@ func _build_props() -> void:
 					tab.rune_color = mcol.lightened(0.38)
 					tab.position = Vector3(p.x, floor_y(c, r), 0.0)
 					_add(tab)
+				"e":
+					# 影爬蟲 patrols the flat floor it stands on.
+					var c0 := c
+					while _patrol_cell(c0 - 1, r):
+						c0 -= 1
+					var c1 := c
+					while _patrol_cell(c1 + 1, r):
+						c1 += 1
+					var cr := ShadeEnemy.new()
+					cr.kind = ShadeEnemy.Kind.CRAWLER
+					cr.x_min = X0 + c0 * CELL
+					cr.x_max = X0 + (c1 + 1) * CELL
+					cr.position = Vector3(p.x, floor_y(c, r), 0.0)
+					_add(cr)
+				"v":
+					var bat := ShadeEnemy.new()
+					bat.kind = ShadeEnemy.Kind.BAT
+					bat.position = Vector3(p.x, ceiling_y(c, r) - 0.45, 0.0)
+					_add(bat)
 				"H":
 					var heart := LeylineHeart.new()
 					heart.name = "LeylineHeart"
 					heart.position = Vector3(p.x, floor_y(c, r), 0.0)
 					_add(heart)
+
+
+## Floor a crawler can walk on: open, rock below, no gate or membrane in the way.
+func _patrol_cell(c: int, r: int) -> bool:
+	return is_air(c, r) and solid(c, r + 1) and ch(c, r) != "g" and ch(c, r) != "d"
 
 
 func _add(n: Node3D) -> void:

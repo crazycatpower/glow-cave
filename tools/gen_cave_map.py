@@ -32,6 +32,8 @@ Legend
   |  vertical moving crystal lift (World 9 elevator)
   t  ancient lore tablet (〈失聲的光脈〉inscription)
   H  Heart of the Leyline (〈地脈之心〉sanctum centerpiece)
+  e  shade crawler 影爬蟲 (patrols the floor it stands on)
+  v  shade bat 影蝠 (hangs from the rock above, dives at the slime)
 """
 from collections import deque
 

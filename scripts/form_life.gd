@@ -89,6 +89,14 @@ func _pick(cands: Array, cap: int, gap: float) -> Array:
 	return out
 
 
+func _near_char(c: int, r: int, k: String, reach: int) -> bool:
+	for dc in range(-reach, reach + 1):
+		for dr in range(-1, 2):
+			if _lv.ch(c + dc, r + dr) == k:
+				return true
+	return false
+
+
 func _vines() -> void:
 	var cands := []
 	for r in _lv._h:
@@ -96,8 +104,8 @@ func _vines() -> void:
 			if not (_lv.is_air(c, r) and _lv.solid(c, r - 1) and not _lv.is_slope(c, r - 1)):
 				continue
 			var h := _room_below(c, r)
-			if h < 3 or h > 4:
-				continue
+			if h < 3 or h > 4 or _near_char(c, r, "v", 2):
+				continue  # (keep clear of shade bat roosts)
 			var p := _lv.cell_center(c, r)
 			var col: Variant = _zone_col(VINE_ZONES, p)
 			if col == null:
