@@ -1,0 +1,8 @@
+# Godot cache
+.godot/
+*.import
+/android/
+# Large media (not source)
+*.mp4
+# Python cache
+__pycache__/

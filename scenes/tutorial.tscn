@@ -1,0 +1,213 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/tutorial_main.gd" id="1_tut"]
+[ext_resource type="Script" path="res://scripts/cave_backdrop.gd" id="2_backdrop"]
+[ext_resource type="PackedScene" path="res://scenes/player.tscn" id="7_player"]
+[ext_resource type="Shader" path="res://shaders/vignette.gdshader" id="8_vig"]
+[ext_resource type="Shader" path="res://shaders/soft_mote.gdshader" id="9_mote"]
+[ext_resource type="Script" path="res://scripts/cave_level.gd" id="20_cave"]
+
+[sub_resource type="Environment" id="Env_3d"]
+background_mode = 1
+background_color = Color(0.045, 0.08, 0.12, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.24, 0.39, 0.52, 1)
+ambient_light_energy = 0.66
+tonemap_mode = 3
+tonemap_exposure = 1.08
+ssao_enabled = true
+ssao_radius = 1.15
+ssao_intensity = 1.5
+ssao_light_affect = 0.22
+glow_enabled = true
+glow_levels/1 = 1.0
+glow_levels/2 = 1.0
+glow_levels/3 = 0.85
+glow_levels/4 = 0.55
+glow_levels/5 = 0.25
+glow_normalized = true
+glow_intensity = 0.38
+glow_strength = 0.88
+glow_bloom = 0.04
+glow_blend_mode = 0
+glow_hdr_threshold = 1.12
+fog_enabled = true
+fog_mode = 1
+fog_light_color = Color(0.115, 0.225, 0.325, 1)
+fog_light_energy = 1.48
+fog_density = 0.85
+fog_depth_curve = 1.25
+fog_depth_begin = 26.0
+fog_depth_end = 58.0
+adjustment_enabled = true
+adjustment_contrast = 1.06
+adjustment_saturation = 1.09
+
+[sub_resource type="CameraAttributesPractical" id="Cam_attr"]
+dof_blur_far_enabled = true
+dof_blur_far_distance = 32.0
+dof_blur_far_transition = 16.0
+dof_blur_near_enabled = true
+dof_blur_near_distance = 14.5
+dof_blur_near_transition = 4.0
+dof_blur_amount = 0.055
+
+[sub_resource type="ShaderMaterial" id="Mat_vig"]
+shader = ExtResource("8_vig")
+
+[sub_resource type="QuadMesh" id="Mesh_spore"]
+size = Vector2(0.24, 0.24)
+
+[sub_resource type="ShaderMaterial" id="Mat_spore"]
+shader = ExtResource("9_mote")
+shader_parameter/tint = Color(0.62, 1.32, 1.52, 0.82)
+shader_parameter/core_sharpness = 5.2
+shader_parameter/halo_strength = 0.72
+
+[sub_resource type="Gradient" id="Gradient_life"]
+offsets = PackedFloat32Array(0, 0.2, 0.8, 1)
+colors = PackedColorArray(1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0)
+
+[node name="TutorialMain" type="Node3D"]
+process_mode = 3
+script = ExtResource("1_tut")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Env_3d")
+camera_attributes = SubResource("Cam_attr")
+
+[node name="KeyLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.95, -0.18, 0.26, 0.0, 0.82, 0.57, -0.31, -0.54, 0.78, 0, 110, 20)
+light_color = Color(0.62, 0.84, 0.98, 1)
+light_energy = 0.84
+shadow_enabled = true
+shadow_opacity = 0.68
+shadow_blur = 2.2
+directional_shadow_max_distance = 52.0
+
+[node name="FillLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.92, 0.22, -0.32, -0.18, 0.96, 0.2, 0.34, -0.13, 0.93, 0, 60, 18)
+light_color = Color(0.28, 0.56, 0.68, 1)
+light_energy = 0.36
+shadow_enabled = false
+
+[node name="Backdrop" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -124, 64, 0)
+script = ExtResource("2_backdrop")
+level_width = 128.0
+level_height = 36.0
+
+[node name="Level" type="Node3D" parent="."]
+process_mode = 1
+
+[node name="Terrain" type="Node3D" parent="Level"]
+script = ExtResource("20_cave")
+map_path = "res://levels/tutorial_map.txt"
+
+[node name="Props" type="Node3D" parent="Level"]
+
+[node name="Player" parent="Level" instance=ExtResource("7_player")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -117.0, 75.0, 0)
+kill_y = 58.0
+
+[node name="Spores" type="CPUParticles3D" parent="Level"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -114, 80, -1.5)
+material_override = SubResource("Mat_spore")
+amount = 110
+lifetime = 10.0
+preprocess = 10.0
+local_coords = false
+mesh = SubResource("Mesh_spore")
+emission_shape = 3
+emission_box_extents = Vector3(26, 14, 8)
+direction = Vector3(0.3, 1, 0)
+spread = 60.0
+gravity = Vector3(0, 0.12, 0)
+initial_velocity_min = 0.15
+initial_velocity_max = 0.55
+scale_amount_min = 0.4
+scale_amount_max = 1.3
+color = Color(0.7, 1.4, 1.6, 0.85)
+color_ramp = SubResource("Gradient_life")
+
+[node name="UI" type="CanvasLayer" parent="."]
+layer = 10
+
+[node name="Vignette" type="ColorRect" parent="UI"]
+material = SubResource("Mat_vig")
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="AreaTitle" type="Label" parent="UI"]
+anchors_preset = 10
+anchor_right = 1.0
+offset_top = 120.0
+offset_bottom = 184.0
+grow_horizontal = 2
+theme_override_colors/font_color = Color(0.86, 0.96, 1, 1)
+theme_override_colors/font_shadow_color = Color(0.08, 0.35, 0.48, 0.78)
+theme_override_constants/shadow_outline_size = 14
+theme_override_font_sizes/font_size = 36
+text = "幽 光 洞 窟  ·  教 學 關 卡"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="OrbCounter" type="Label" parent="UI"]
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -196.0
+offset_top = 20.0
+offset_right = -22.0
+offset_bottom = 56.0
+grow_horizontal = 0
+pivot_offset = Vector2(87, 18)
+theme_override_colors/font_color = Color(0.80, 0.98, 1, 0.98)
+theme_override_colors/font_shadow_color = Color(0.06, 0.32, 0.42, 0.85)
+theme_override_constants/shadow_outline_size = 8
+theme_override_font_sizes/font_size = 21
+text = "✦  0 / 5"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="RelicBanner" type="Label" parent="UI"]
+anchors_preset = 10
+anchor_right = 1.0
+offset_top = 185.0
+offset_bottom = 340.0
+grow_horizontal = 2
+theme_override_colors/font_color = Color(0.88, 0.97, 1, 1)
+theme_override_colors/font_shadow_color = Color(0.18, 0.58, 0.72, 0.8)
+theme_override_constants/shadow_outline_size = 14
+theme_override_font_sizes/font_size = 28
+text = ""
+horizontal_alignment = 1
+
+[node name="Hint" type="Label" parent="UI"]
+anchors_preset = 12
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_top = -64.0
+offset_bottom = -26.0
+grow_horizontal = 2
+grow_vertical = 0
+theme_override_colors/font_color = Color(0.84, 0.94, 1.0, 0.96)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.85)
+theme_override_constants/shadow_outline_size = 6
+theme_override_font_sizes/font_size = 18
+text = "方向鍵 爬行   Shift/右鍵 觸手   1黏性 2彈性 3硬化   J 同化"
+horizontal_alignment = 1
+
+[node name="Fade" type="ColorRect" parent="UI"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0, 0, 0, 1)
