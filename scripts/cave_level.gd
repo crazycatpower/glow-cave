@@ -850,6 +850,11 @@ func _fireflies(p: Vector3) -> CPUParticles3D:
 const GRASS_MAT := preload("res://materials/grass_material.tres")
 
 
+## Open air the slime moves through (not rock, slope, water or a platform).
+func is_air(c: int, r: int) -> bool:
+	return _air(c, r)
+
+
 func _air(c: int, r: int) -> bool:
 	var k := ch(c, r)
 	return not solid(c, r) and k != "~" and k != "_" and k != "-" and k != "|" and k != "/" and k != "\\"
@@ -919,6 +924,10 @@ func _decorate() -> void:
 	_add_bell_flowers(rng)
 	_add_biome_flora(rng)
 	_add_rock_detail(rng)
+	var flora := ZoneFlora.new()
+	flora.name = "ZoneFlora"
+	add_child(flora)
+	flora.build(self)
 	_add_cave_mist()
 	_add_light_shafts()
 	_multimesh(_frond_mesh(), GRASS_MAT, fronds, frond_glow)
@@ -1082,10 +1091,16 @@ func _add_rock_detail(rng: RandomNumberGenerator) -> void:
 					var b := Basis().rotated(Vector3.UP, rng.randf_range(0.0, TAU)).rotated(Vector3.FORWARD, rng.randf_range(-0.08, 0.08))
 					mites.append(Transform3D(b.scaled(Vector3(rad, hgt, rad)),
 						Vector3(p.x + rng.randf_range(-0.85, 0.85), fy - 0.05, rng.randf_range(-2.8, -1.6))))
+	# Loose rocks catch less light than the slabs they sit on: lift their palette a
+	# little so they read as stones, not holes.
+	var loose_mat := ROCK_MAT.duplicate() as ShaderMaterial
+	loose_mat.set_shader_parameter("rock_dark", Color(0.13, 0.19, 0.26))
+	loose_mat.set_shader_parameter("rock_mid", Color(0.27, 0.36, 0.46))
+	loose_mat.set_shader_parameter("rock_warm", Color(0.26, 0.29, 0.36))
 	for i in rocks.size():
 		var xf: Array[Transform3D] = []
 		xf.assign(rocks[i])
-		_multimesh(_boulder_mesh(91 + i * 17), ROCK_MAT, xf, [])
+		_multimesh(_boulder_mesh(91 + i * 17), loose_mat, xf, [])
 	_multimesh(_stalagmite_mesh(), ROCK_MAT, mites, [])
 
 
