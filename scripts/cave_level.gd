@@ -918,6 +918,7 @@ func _decorate() -> void:
 	_add_logs(rng, moss_mat, fronds, frond_glow)
 	_add_bell_flowers(rng)
 	_add_biome_flora(rng)
+	_add_rock_detail(rng)
 	_add_cave_mist()
 	_add_light_shafts()
 	_multimesh(_frond_mesh(), GRASS_MAT, fronds, frond_glow)
@@ -1045,6 +1046,112 @@ func _multimesh(mesh: Mesh, mat: Material, xf: Array[Transform3D], glow: Array) 
 	mmi.material_override = mat
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mmi)
+
+
+## Ground detail that breaks up the slabs' long straight edges: rubble piled at the
+## foot of walls, pebbles on open floor, stalagmites behind the play line where the
+## cave is tall, and half-buried boulders along the front edge of floors (kept low
+## enough never to hide the slime).
+func _add_rock_detail(rng: RandomNumberGenerator) -> void:
+	var rocks: Array = [[], [], []]  # transforms per boulder shape
+	var mites: Array[Transform3D] = []
+	for r in _h:
+		for c in _w:
+			if not (_air(c, r) and solid(c, r + 1)):
+				continue
+			var p := cell_center(c, r)
+			var fy := Y_TOP - (r + 1) * CELL
+			for side in [-1, 1]:
+				if solid(c + side, r):
+					for k in rng.randi_range(3, 6):
+						var front := rng.randf() < 0.3
+						var z := rng.randf_range(1.7, 2.7) if front else rng.randf_range(-2.7, -1.3)
+						var x: float = p.x + side * (CELL * 0.5 - rng.randf_range(0.05, 0.7))
+						_put_rock(rocks, rng, Vector3(x, fy, z), rng.randf_range(0.12, 0.42))
+			if rng.randf() < 0.4:
+				_put_rock(rocks, rng, Vector3(p.x + rng.randf_range(-0.9, 0.9), fy, rng.randf_range(-2.7, -1.4)),
+					rng.randf_range(0.08, 0.22))
+			if rng.randf() < 0.5 and solid(c, r + 2):
+				# Sunk into the slab's front edge: the top stays at the walkway's height.
+				var s := rng.randf_range(0.7, 1.4)
+				_put_rock(rocks, rng, Vector3(p.x + rng.randf_range(-0.7, 0.7), fy - s * 0.64, rng.randf_range(2.75, 3.25)), s)
+			if rng.randf() < 0.14 and _air(c, r - 1) and _air(c, r - 2):
+				for k in rng.randi_range(1, 3):
+					var hgt := rng.randf_range(0.6, 2.2)
+					var rad := rng.randf_range(0.18, 0.45) * (0.6 + hgt * 0.25)
+					var b := Basis().rotated(Vector3.UP, rng.randf_range(0.0, TAU)).rotated(Vector3.FORWARD, rng.randf_range(-0.08, 0.08))
+					mites.append(Transform3D(b.scaled(Vector3(rad, hgt, rad)),
+						Vector3(p.x + rng.randf_range(-0.85, 0.85), fy - 0.05, rng.randf_range(-2.8, -1.6))))
+	for i in rocks.size():
+		var xf: Array[Transform3D] = []
+		xf.assign(rocks[i])
+		_multimesh(_boulder_mesh(91 + i * 17), ROCK_MAT, xf, [])
+	_multimesh(_stalagmite_mesh(), ROCK_MAT, mites, [])
+
+
+func _put_rock(sets: Array, rng: RandomNumberGenerator, base: Vector3, s: float) -> void:
+	var sc := Vector3(s * rng.randf_range(0.9, 1.5), s * rng.randf_range(0.55, 0.95), s * rng.randf_range(0.9, 1.4))
+	var b := Basis().rotated(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(sc)
+	(sets[rng.randi() % sets.size()] as Array).append(Transform3D(b, base + Vector3(0.0, sc.y * 0.22, 0.0)))
+
+
+## A lumpy unit boulder (about 1 m across), flattened underneath.
+static func _boulder_mesh(seed_val: int) -> ArrayMesh:
+	var sph := SphereMesh.new()
+	sph.radius = 0.5
+	sph.height = 1.0
+	sph.radial_segments = 12
+	sph.rings = 7
+	var arr := sph.get_mesh_arrays()
+	var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var noise := FastNoiseLite.new()
+	noise.seed = seed_val
+	noise.frequency = 1.6
+	for i in verts.size():
+		var v := verts[i]
+		var n := v.normalized()
+		v += n * noise.get_noise_3dv(n * 2.0) * 0.16
+		v.y = maxf(v.y, -0.22)
+		verts[i] = v
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_NORMAL] = null
+	arr[Mesh.ARRAY_TANGENT] = null
+	var tmp := ArrayMesh.new()
+	tmp.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	var st := SurfaceTool.new()
+	st.create_from(tmp, 0)
+	st.generate_normals()
+	return st.commit()
+
+
+## A unit stalagmite (base radius 1, height 1, base at y = 0), fluted like the stalactites.
+static func _stalagmite_mesh() -> ArrayMesh:
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.04
+	cyl.bottom_radius = 1.0
+	cyl.height = 1.0
+	cyl.radial_segments = 9
+	cyl.rings = 5
+	var arr := cyl.get_mesh_arrays()
+	var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	for k in verts.size():
+		var v := verts[k]
+		var u := v.y + 0.5  # 0 at the base, 1 at the tip
+		var ang := atan2(v.z, v.x)
+		var flute := 1.0 + 0.18 * sin(ang * 3.0 + u * 5.0) * (1.0 - u)
+		v.x *= flute
+		v.z *= flute
+		v.y = u
+		verts[k] = v
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_NORMAL] = null
+	arr[Mesh.ARRAY_TANGENT] = null
+	var tmp := ArrayMesh.new()
+	tmp.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	var st := SurfaceTool.new()
+	st.create_from(tmp, 0)
+	st.generate_normals()
+	return st.commit()
 
 
 ## Gnarled mossy fallen root-logs lying behind the play line on flat floors, with glowing shelf-fungi.
