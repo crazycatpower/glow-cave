@@ -55,6 +55,12 @@ const SQUISH_R := 0.29  # flattened collision sphere radius while holding Down
 @export var hard_roll_speed := 3.2
 @export var elastic_roll_speed := 5.4
 @export var elastic_restitution := 0.84
+@export_group("Slopes")
+@export var elastic_slope_pull := 0.8   # share of gravity rolling 彈性 down a ramp
+@export var elastic_roll_friction := 3.0  # how fast built-up rolling speed bleeds off
+@export var elastic_max_roll := 14.0
+@export var hard_slope_pull := 0.4      # share of hard_gravity rolling 硬化 down a ramp
+@export var hard_max_roll := 15.0
 @export_group("Tentacle")
 @export var tentacle_range := 10.5
 @export var tentacle_speed := 52.0
@@ -100,6 +106,9 @@ var _probe_shape := SphereShape3D.new()
 
 var form: int = Form.NORMAL
 var _recent_speed := 0.0      # fastest recent speed (hardened ramming)
+var _coasting := false        # 彈性 rolling faster than it crawls (off a ramp): keep the momentum
+var _ramp_s := 0.0            # 硬化 speed along the ramp it is rolling on (move_and_slide drops it)
+var _on_ramp := false
 
 var _tent_state: int = Tent.IDLE
 var _tent_held := false
@@ -725,6 +734,27 @@ func _can_stick(nn: Vector3, collider: Object) -> bool:
 	return true
 
 
+## A map ramp ("/" or "\"), as opposed to the small bevels rounding rock corners.
+func _is_slope(collider: Object) -> bool:
+	return collider is Node and (collider as Node).is_in_group("slope")
+
+
+## Floor normal of the ramp right under the slime, or ZERO when it isn't on one.
+func _slope_below() -> Vector3:
+	var c := _center()
+	var q := PhysicsRayQueryParameters3D.create(c, c + Vector3(0.0, -(_body_r() + 0.9), 0.0))
+	q.exclude = [get_rid()]
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	if hit.is_empty() or not _is_slope(hit.collider):
+		return Vector3.ZERO
+	var nn: Vector3 = hit.normal
+	nn.z = 0.0
+	if nn.dot(c - (hit.position as Vector3)) < 0.0:
+		nn = -nn  # the outline's faces are two-sided: turn the normal out of the rock
+	nn = nn.normalized()
+	return nn if nn.y > 0.3 and nn.y < 0.98 else Vector3.ZERO
+
+
 ## Finds the surface under the slime along its current normal; when rounding an
 ## outside corner the ray misses, so fall back to the nearest contact point.
 func _probe() -> Dictionary:
@@ -761,15 +791,24 @@ func _probe() -> Dictionary:
 func _crawl(delta: float, input: Vector2) -> void:
 	var pr := _probe()
 	if pr.is_empty():
-		_let_go(Vector3.ZERO)
+		# A rubber ball rolling fast keeps all of its speed as it leaves the rock.
+		_let_go(_tangent() * _tan_v * 0.5 if (_is_elastic() and _coasting) else Vector3.ZERO)
 		return
 	var nn: Vector3 = pr.n
 	if not _can_stick(nn, pr.col):
 		_let_go(nn * 0.6)
 		return
 	var aiming_hold := _sling_active or (_charging and _is_elastic())
+	if _is_elastic() and _coasting and not aiming_hold:
+		# Rolling fast over a crest or a lip: fly on instead of hugging the rock.
+		var fwd := _tangent() * signf(_tan_v)
+		if nn.dot(fwd) > 0.3:
+			var fly := fwd * absf(_tan_v)
+			_let_go(Vector3.ZERO)
+			velocity = fly
+			return
 	if not aiming_hold:
-		if _is_elastic() and _n.y > 0.6 and nn.y < 0.85:
+		if _is_elastic() and _n.y > 0.6 and nn.y < 0.85 and not _is_slope(pr.col):
 			# Rubber form rolling on a floor must not creep up wall-base bevels.
 			nn = Vector3.UP
 			_tan_v = 0.0
@@ -834,8 +873,12 @@ func _crawl(delta: float, input: Vector2) -> void:
 			want = 0.0 if _n.y < 0.6 else signf(want) * elastic_roll_speed
 	else:
 		_crawl_sign = 0
-	var acc := crawl_accel if want != 0.0 else crawl_decel
-	_tan_v = move_toward(_tan_v, want, acc * delta)
+	if _is_elastic() and _n.y > 0.6 and not _squishing:
+		_roll_elastic(delta, want, _is_slope(pr.col))
+	else:
+		_coasting = false
+		var acc := crawl_accel if want != 0.0 else crawl_decel
+		_tan_v = move_toward(_tan_v, want, acc * delta)
 
 	var dist: float = pr.dist
 	var gap := _body_r() - dist
@@ -853,16 +896,37 @@ func _crawl(delta: float, input: Vector2) -> void:
 		if cn.length() < 0.1:
 			continue
 		cn = cn.normalized()
-		if cn.dot(ahead) < -0.25 and (not _can_stick(cn, col.get_collider()) or (_is_elastic() and _n.y > 0.6 and cn.y < 0.85)):
+		var rubber_wall := _is_elastic() and _n.y > 0.6 and cn.y < 0.85 and not _is_slope(col.get_collider())
+		if cn.dot(ahead) < -0.25 and (not _can_stick(cn, col.get_collider()) or rubber_wall):
 			_tan_v = 0.0
 			continue
-		if cn.dot(_n) < 0.7 and cn.dot(ahead) < -0.3 and _can_stick(cn, col.get_collider()) and not (_is_elastic() and _n.y > 0.6 and cn.y < 0.85):
+		if cn.dot(_n) < 0.7 and cn.dot(ahead) < -0.3 and _can_stick(cn, col.get_collider()) and not rubber_wall:
 			_n = cn
 			break
 	var hx := (t * _tan_v).x
 	if absf(hx) > 0.4:
 		facing = 1 if hx > 0.0 else -1
 	_g_vis = 38.0 + _charge * 185.0 + _squish * 90.0
+
+
+## 彈性 on a floor or ramp rolls like a ball: ramps speed it up downhill, and speed
+## built up beyond its crawl keeps rolling until friction bleeds it off.
+func _roll_elastic(delta: float, want: float, on_slope: bool) -> void:
+	if absf(_tan_v) > elastic_roll_speed + 0.1:
+		_coasting = true
+	elif absf(_tan_v) < 0.3:
+		_coasting = false
+	var riding := want != 0.0 and signf(want) == signf(_tan_v) and absf(_tan_v) > absf(want) + 0.1
+	if want != 0.0 and not riding:
+		_tan_v = move_toward(_tan_v, want, crawl_accel * delta)
+	elif _coasting or on_slope:
+		_tan_v = move_toward(_tan_v, 0.0, elastic_roll_friction * delta)
+	else:
+		_tan_v = move_toward(_tan_v, 0.0, crawl_decel * delta)
+	if on_slope:
+		# Gravity along the surface: t = (n.y, -n.x), so its share is g * n.x.
+		_tan_v += gravity * elastic_slope_pull * _n.x * delta
+	_tan_v = clampf(_tan_v, -elastic_max_roll, elastic_max_roll)
 
 
 func _air(delta: float, input: Vector2) -> void:
@@ -984,6 +1048,7 @@ func _let_go(push: Vector3) -> void:
 	_regrab = 0.25
 	velocity = _tangent() * _tan_v * 0.5 + push
 	_tan_v = 0.0
+	_coasting = false
 
 
 func _launch(input: Vector2, c: float) -> void:
@@ -1033,9 +1098,9 @@ func _elastic_contact(pre: Vector3, cn: Vector3, into: float, collider: Object) 
 		_aim_n = cn
 		_charge = clampf(into / launch_max, 0.0, 0.7)
 		return true
-	if cn.y > 0.85 and into < 3.0 and _can_stick(cn, collider):
+	if (cn.y > 0.85 or (cn.y > 0.6 and _is_slope(collider))) and into < 3.0 and _can_stick(cn, collider):
 		if _regrab <= 0.0 and not _rope_attached():
-			_stick(cn, pre)  # bounces have died down: settle on the floor
+			_stick(cn, pre)  # bounces have died down: settle on the floor (and roll down a ramp)
 			return true
 		return false
 	if into < 1.0:
@@ -1060,23 +1125,48 @@ func _elastic_contact(pre: Vector3, cn: Vector3, into: float, collider: Object) 
 ## 硬化: a heavy stone ball. No gripping, no bouncing, rolls and rams.
 func _hard_move(delta: float, input: Vector2) -> void:
 	_update_squish(delta, false)
+	var ramp := Vector3.ZERO if _tent_state == Tent.ATTACHED or velocity.y > 2.0 else _slope_below()
+	var along := Vector3(ramp.y, -ramp.x, 0.0)
+	var was_ramp := _on_ramp
+	_on_ramp = ramp != Vector3.ZERO
+	var v0 := velocity
 	velocity.y = maxf(velocity.y - hard_gravity * delta, -hard_max_fall)
 	var on_f := is_on_floor()
 	if _tent_state == Tent.ATTACHED:
 		_rope_physics(delta, input)
+	elif _on_ramp:
+		# On a ramp the stone rolls downhill and gathers speed; pushing uphill is too
+		# weak to climb it without a run-up.
+		var s := _ramp_s if was_ramp else v0.dot(along)
+		s += hard_gravity * hard_slope_pull * ramp.x * delta + input.x * 6.0 * delta
+		_ramp_s = clampf(s, -hard_max_roll, hard_max_roll)
+		# Purely along the ramp: pressing into it would turn into a sideways shove,
+		# since move_and_slide drops the into-floor part. floor_snap keeps it on.
+		velocity = along * _ramp_s
+	elif was_ramp and on_f:
+		# Rolled off the ramp onto flat ground: carry the whole speed on.
+		velocity.x = signf(v0.x) * absf(_ramp_s)
 	elif on_f:
 		var acc := 10.0 if input.x != 0.0 else 5.0
+		if absf(velocity.x) > hard_roll_speed and signf(input.x) == signf(velocity.x):
+			acc = 4.0  # still rolling on from a ramp: holding the same way doesn't brake
 		velocity.x = move_toward(velocity.x, input.x * hard_roll_speed, acc * delta)
 	elif input.x != 0.0:
 		velocity.x = move_toward(velocity.x, input.x * air_speed * 0.6, air_accel * 0.4 * delta)
 	if input.x != 0.0:
 		facing = 1 if input.x > 0.0 else -1
 	up_direction = Vector3.UP
-	floor_max_angle = deg_to_rad(36.0)
-	floor_snap_length = 0.25
+	floor_max_angle = deg_to_rad(50.0 if ramp != Vector3.ZERO else 36.0)
+	floor_snap_length = 0.5 if ramp != Vector3.ZERO else 0.25
 	var pre := velocity
 	_recent_speed = maxf(_recent_speed, pre.length())
 	move_and_slide()
+	if _on_ramp and _tent_state != Tent.ATTACHED:
+		# Keep only the speed it really made along the ramp (a wall stops it).
+		var real := get_real_velocity().dot(along)
+		if absf(real) < absf(_ramp_s):
+			_ramp_s = real
+		velocity = along * _ramp_s
 	floor_snap_length = 0.0
 	floor_max_angle = deg_to_rad(80.0)
 	_g_vis = hard_gravity

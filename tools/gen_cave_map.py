@@ -13,6 +13,8 @@ integrating 6 iconic stages adapted from devourer-slime:
 
 Legend
   #  rock (sticky)                  =  slick crystal rock (cannot stick)
+  /  45-degree slope rising right   \\  45-degree slope falling right
+     (rock below it makes a floor ramp, rock above it a ceiling slope)
   .  air
   P  player start                   B  healing spring (save point)
   o  light orb (collectible)        m  bounce mushroom

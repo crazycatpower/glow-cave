@@ -7,6 +7,10 @@ extends Node3D
 ## - Collision: one seamless outline traced around all rock and rounded at the
 ##   corners, so the slime can crawl over floors, walls and ceilings without
 ##   snagging on seams. Slick crystal rock ("=") gets its own body in group "slick".
+## - Slopes ("/" and "\"): half-rock cells cut along the diagonal (45 degrees). The
+##   rock half follows the neighbours: rock below makes a floor ramp, rock above a
+##   ceiling slope. Their faces get their own body in group "slope", where the
+##   elastic and hardened slime roll downhill.
 ## - Markers become props (springs, orbs, relics, gates, ...), snapped to the
 ##   floor or ceiling next to them.
 ## Named "Terrain" in main.tscn so CaveBackdrop's foreground framing finds the rocks.
@@ -52,6 +56,7 @@ func _ready() -> void:
 		get_parent().add_child.call_deferred(_props)
 	_build_rocks("#")
 	_build_rocks("=")
+	_build_slopes()
 	_build_collision()
 	_build_props()
 	_decorate()
@@ -71,22 +76,61 @@ func solid(c: int, r: int) -> bool:
 	return k == "#" or k == "="
 
 
+func is_slope(c: int, r: int) -> bool:
+	var k := ch(c, r)
+	return k == "/" or k == "\\"
+
+
+## Which corner of cell (c, r) is cut away: -2 = no rock, -1 = whole cell is rock,
+## 0..3 = the open corner of a slope (0 top-left, 1 top-right, 2 bottom-right,
+## 3 bottom-left). "/" is a floor ramp (rock lower-right) unless the rock sits
+## above / to the left of it; "\" likewise with rock lower-left / upper-right.
+func cut_corner(c: int, r: int) -> int:
+	var k := ch(c, r)
+	if k == "#" or k == "=":
+		return -1
+	if k == "/":
+		var floor_score := int(solid(c, r + 1)) + int(solid(c + 1, r))
+		var ceil_score := int(solid(c, r - 1)) + int(solid(c - 1, r))
+		return 2 if ceil_score > floor_score else 0
+	if k == "\\":
+		var floor_score := int(solid(c, r + 1)) + int(solid(c - 1, r))
+		var ceil_score := int(solid(c, r - 1)) + int(solid(c + 1, r))
+		return 3 if ceil_score > floor_score else 1
+	return -2
+
+
+## Is side `side` (0 top, 1 right, 2 bottom, 3 left) of cell (c, r) rock along its whole length?
+func side_full(c: int, r: int, side: int) -> bool:
+	var cut := cut_corner(c, r)
+	if cut == -2:
+		return false
+	if cut == -1:
+		return true
+	return side != cut and (side + 1) % 4 != cut
+
+
 func cell_center(c: int, r: int) -> Vector3:
 	return Vector3(X0 + (c + 0.5) * CELL, Y_TOP - (r + 0.5) * CELL, 0.0)
 
 
-## World height of the floor under cell (c, r) (top of the first rock below).
+## World height of the floor under cell (c, r) (top of the first rock below; the
+## middle of the ramp when that is a slope).
 func floor_y(c: int, r: int) -> float:
 	var rr := r
-	while rr < _h and not solid(c, rr + 1):
+	while rr < _h and not solid(c, rr + 1) and not is_slope(c, rr + 1):
 		rr += 1
+	if is_slope(c, rr + 1):
+		return Y_TOP - (rr + 1.5) * CELL
 	return Y_TOP - (rr + 1) * CELL
 
 
 func ceiling_y(c: int, r: int) -> float:
 	var rr := r
-	while rr > 0 and not solid(c, rr - 1):
+	while rr > 0 and not solid(c, rr - 1) and not is_slope(c, rr - 1):
 		rr -= 1
+	if is_slope(c, rr - 1):
+		return Y_TOP - (rr - 0.5) * CELL
 	return Y_TOP - rr * CELL
 
 
@@ -288,27 +332,173 @@ func _air_below(c: int, r: int, cw: int) -> int:
 	return best
 
 
+# ------------------------------------------------------------------ slope visuals
+
+const ROCK_MAT := preload("res://materials/rock_material.tres")
+const SIDE_STEP: Array[Vector2i] = [Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0)]
+const CORNER: Array[Vector2i] = [Vector2i(0, 0), Vector2i(1, 0), Vector2i(1, 1), Vector2i(0, 1)]
+
+
+func _build_slopes() -> void:
+	var n := 0
+	for r in _h:
+		for c in _w:
+			var cut := cut_corner(c, r)
+			if cut >= 0:
+				_add_slope_rock(c, r, cut, n)
+				n += 1
+
+
+## Does the cell across side `side` of (c, r) present a full rock face to it?
+func _neighbor_full(c: int, r: int, side: int) -> bool:
+	var nb := Vector2i(c, r) + SIDE_STEP[side]
+	return side_full(nb.x, nb.y, (side + 2) % 4)
+
+
+## A sculpted rock wedge for one slope cell. Built as the canonical floor ramp "/"
+## (rock in the lower-right half, surface y = x) and then mirrored into place. It
+## reaches a little into the rock beside and under it so the rounded corners of
+## the neighbouring slabs don't show a seam.
+func _add_slope_rock(c: int, r: int, cut: int, idx: int) -> void:
+	var flip_x := cut == 1 or cut == 2
+	var flip_y := cut == 2 or cut == 3
+	# The canonical ramp's right and bottom faces, as real sides of the cell.
+	var side_r := 3 if flip_x else 1
+	var side_b := 0 if flip_y else 2
+	# Reach halfway into solid neighbours, so two ramps around one rock cell ("/#\")
+	# meet in its middle.
+	var pad_r := 1.05 if _neighbor_full(c, r, side_r) else 0.0
+	var pad_b := 1.05 if _neighbor_full(c, r, side_b) else 0.1
+	var w := CELL + pad_r
+	var hgt := CELL + pad_b
+	var rad := 0.55
+
+	var box := BoxMesh.new()
+	box.size = Vector3(w, hgt, ROCK_DEPTH)
+	box.subdivide_width = 8
+	box.subdivide_height = 7
+	box.subdivide_depth = 10
+	var arrays := box.get_mesh_arrays()
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var idx_arr: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+	var noise := FastNoiseLite.new()
+	noise.seed = 7000 + idx * 11
+	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	noise.frequency = 0.22
+	noise.fractal_octaves = 3
+	var half := box.size * 0.5
+	# No rounding on the ends buried in neighbouring rock: they must stay full height.
+	var inner_max := half - Vector3(0.0 if pad_r > 0.0 else rad, rad, rad)
+	var inner_min := -half + Vector3(rad, 0.0 if pad_b > 0.5 else rad, rad)
+	var slope_n := Vector3(-1.0, 1.0, 0.0).normalized()
+	var knee := 0.5  # the crest is rounded off like the collision outline
+	var ref_n := PackedVector3Array()
+	ref_n.resize(verts.size())
+	for i in verts.size():
+		# Round the box like CaveRock, then shear it into the wedge.
+		var v := verts[i]
+		var cl := v.clamp(inner_min, inner_max)
+		var dv := v - cl
+		var n := dv.normalized() if dv.length_squared() > 0.000001 else Vector3.UP
+		v = cl + n * minf(rad, dv.length()) if dv.length_squared() > 0.000001 else cl
+		var x := v.x + half.x
+		var t := (v.y + half.y) / hgt
+		var top := clampf(x, 0.0, CELL)
+		if absf(x - CELL) < knee:
+			top = CELL - pow(CELL + knee - x, 2.0) / (4.0 * knee)
+		var p := Vector3(x, lerpf(-pad_b, top, t), v.z)
+		# Displace along a rough normal: the walkway near z = 0 stays smooth.
+		var dn := n
+		if n.y > 0.5:
+			dn = (slope_n if x < CELL else Vector3.UP).lerp(Vector3(0.0, 0.0, signf(n.z)), absf(n.z)).normalized()
+		var off_track := smoothstep(1.0, 2.2, absf(p.z))
+		var nz := noise.get_noise_3d(p.x + c * 2.0, p.y + r * 2.0, p.z)
+		var weight := lerpf(0.04 if n.y > 0.5 else 0.3, 1.6, off_track)
+		p += dn * nz * 0.34 * weight
+		if p.y < 0.0 and pad_b > 0.5:
+			# The part buried in the rock below tucks back behind that rock's face.
+			p.z *= lerpf(1.0, 0.8, clampf(-p.y / 0.5, 0.0, 1.0))
+		# Mirror into the real orientation (cell-local, y up, origin at bottom-left).
+		if flip_x:
+			p.x = CELL - p.x
+			dn.x = -dn.x
+		if flip_y:
+			p.y = CELL - p.y
+			dn.y = -dn.y
+		verts[i] = p
+		ref_n[i] = dn
+	if flip_x != flip_y:
+		# One mirror turns the triangles inside out: restore their winding.
+		for k in range(0, idx_arr.size(), 3):
+			var tmp := idx_arr[k + 1]
+			idx_arr[k + 1] = idx_arr[k + 2]
+			idx_arr[k + 2] = tmp
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_INDEX] = idx_arr
+	arrays[Mesh.ARRAY_NORMAL] = _welded_normals(verts, idx_arr, ref_n)
+	arrays[Mesh.ARRAY_TANGENT] = null
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var mi := MeshInstance3D.new()
+	mi.name = "Slope_%d_%d" % [c, r]
+	mi.mesh = mesh
+	mi.material_override = ROCK_MAT
+	mi.position = Vector3(X0 + c * CELL, Y_TOP - (r + 1) * CELL, 0.0)
+	add_child(mi)
+
+
+## Smooth vertex normals, welded across the box's face seams by position and
+## turned to face the same way as `ref_n` (a rough outward normal per vertex).
+static func _welded_normals(verts: PackedVector3Array, idx_arr: PackedInt32Array, ref_n: PackedVector3Array) -> PackedVector3Array:
+	var normals := PackedVector3Array()
+	normals.resize(verts.size())
+	for t in range(0, idx_arr.size(), 3):
+		var ia := idx_arr[t]
+		var ib := idx_arr[t + 1]
+		var ic := idx_arr[t + 2]
+		var fn := (verts[ib] - verts[ia]).cross(verts[ic] - verts[ia])
+		normals[ia] += fn
+		normals[ib] += fn
+		normals[ic] += fn
+	var weld := {}
+	for i in verts.size():
+		var key := Vector3i((verts[i] * 256.0).round())
+		weld[key] = weld.get(key, Vector3.ZERO) + normals[i] * (1.0 if normals[i].dot(ref_n[i]) >= 0.0 else -1.0)
+	for i in verts.size():
+		var wn: Vector3 = weld[Vector3i((verts[i] * 256.0).round())]
+		normals[i] = wn.normalized() if wn.length_squared() > 0.0 else ref_n[i]
+	return normals
+
+
 # ------------------------------------------------------------------ collision
 
 func _build_collision() -> void:
 	# Directed boundary edges between rock and air, rock on the right-hand side
-	# (world y up), in grid-corner coordinates (x right, rows down).
+	# (world y up), in grid-corner coordinates (x right, rows down). Each cell's rock
+	# is its corners in order TL, TR, BR, BL (a slope drops its open corner); a cell
+	# side is an edge unless the neighbour's facing side is rock too, and a slope's
+	# diagonal always is.
 	var out := {}  # Vector2i start -> Array[Vector2i] ends
 	for r in _h:
 		for c in _w:
-			if not solid(c, r):
+			var cut := cut_corner(c, r)
+			if cut == -2:
 				continue
-			if not solid(c, r - 1):
-				_edge(out, Vector2i(c, r), Vector2i(c + 1, r))
-			if not solid(c + 1, r):
-				_edge(out, Vector2i(c + 1, r), Vector2i(c + 1, r + 1))
-			if not solid(c, r + 1):
-				_edge(out, Vector2i(c + 1, r + 1), Vector2i(c, r + 1))
-			if not solid(c - 1, r):
-				_edge(out, Vector2i(c, r + 1), Vector2i(c, r))
+			var corners: Array[int] = []
+			for i in 4:
+				if i != cut:
+					corners.append(i)
+			var base := Vector2i(c, r)
+			for j in corners.size():
+				var i0 := corners[j]
+				var i1 := corners[(j + 1) % corners.size()]
+				if i1 == (i0 + 1) % 4 and _neighbor_full(c, r, i0):
+					continue
+				_edge(out, base + CORNER[i0], base + CORNER[i1])
 
 	var faces := PackedVector3Array()
 	var slick_faces := PackedVector3Array()
+	var slope_faces := PackedVector3Array()
 	while not out.is_empty():
 		var start: Vector2i = out.keys()[0]
 		var loop: Array[Vector2] = []
@@ -348,14 +538,22 @@ func _build_collision() -> void:
 					is_slick = true
 					break
 			var target := slick_faces if is_slick else faces
+			if not is_slick and absf(d.x) > 0.05 and absf(d.y) > 0.05:
+				# Smoothing rounds a ramp into a curve: every angled face on or next to a
+				# slope cell belongs to the ramp (bevels on plain rock corners don't).
+				for pt in [mid, mid + into_rock * 0.3, mid - into_rock * 0.3, mid + d * 0.3, mid - d * 0.3]:
+					if is_slope(int(floor((pt.x - X0) / CELL)), int(floor((Y_TOP - pt.y) / CELL))):
+						target = slope_faces
+						break
 			var a0 := Vector3(a.x, a.y, -COLLISION_HALF_Z)
 			var a1 := Vector3(a.x, a.y, COLLISION_HALF_Z)
 			var b0 := Vector3(b.x, b.y, -COLLISION_HALF_Z)
 			var b1 := Vector3(b.x, b.y, COLLISION_HALF_Z)
 			target.append_array([a0, b0, b1, a0, b1, a1])
 
-	_add_static("TerrainCollision", faces, false)
-	_add_static("SlickCollision", slick_faces, true)
+	_add_static("TerrainCollision", faces, "")
+	_add_static("SlickCollision", slick_faces, "slick")
+	_add_static("SlopeCollision", slope_faces, "slope")
 
 
 func _edge(out: Dictionary, a: Vector2i, b: Vector2i) -> void:
@@ -380,13 +578,13 @@ static func _chaikin(pts: Array[Vector2]) -> Array[Vector2]:
 	return res
 
 
-func _add_static(node_name: String, faces: PackedVector3Array, slick: bool) -> void:
+func _add_static(node_name: String, faces: PackedVector3Array, group: String) -> void:
 	if faces.is_empty():
 		return
 	var body := StaticBody3D.new()
 	body.name = node_name
-	if slick:
-		body.add_to_group("slick")
+	if group != "":
+		body.add_to_group(group)
 	var shape := ConcavePolygonShape3D.new()
 	shape.backface_collision = true
 	shape.set_faces(faces)
@@ -654,7 +852,7 @@ const GRASS_MAT := preload("res://materials/grass_material.tres")
 
 func _air(c: int, r: int) -> bool:
 	var k := ch(c, r)
-	return not solid(c, r) and k != "~" and k != "_" and k != "-" and k != "|"
+	return not solid(c, r) and k != "~" and k != "_" and k != "-" and k != "|" and k != "/" and k != "\\"
 
 
 func _decorate() -> void:

@@ -168,6 +168,15 @@ func _draw() -> void:
 
 				var tl := _world_to_map(wx_left, wy_top, map_box)
 				var rect := Rect2(tl, cell_sz + Vector2(0.75, 0.75))
+				var cut := cave.cut_corner(c_idx, r_idx)
+				if cut >= 0:
+					# Slope: paint the open half and stroke the diagonal.
+					var sc: Color = zone.map_color
+					var pts := [tl, tl + Vector2(cell_sz.x, 0.0), tl + cell_sz, tl + Vector2(0.0, cell_sz.y)]
+					draw_colored_polygon(PackedVector2Array([pts[cut], pts[(cut + 1) % 4], pts[(cut + 3) % 4]]),
+						Color(sc.r * 0.88, sc.g * 0.90, sc.b * 0.95, 0.88))
+					draw_line(pts[(cut + 1) % 4], pts[(cut + 3) % 4], Color(0.68, 0.94, 1.0, 0.86), 1.7)
+					continue
 				if tile == "~":
 					# Bioluminescent sunken lake cell.
 					draw_rect(rect, Color(0.18, 0.80, 0.92, 0.92), true)
