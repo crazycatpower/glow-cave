@@ -928,6 +928,10 @@ func _decorate() -> void:
 	flora.name = "ZoneFlora"
 	add_child(flora)
 	flora.build(self)
+	var fauna := Fauna.new()
+	fauna.name = "Fauna"
+	add_child(fauna)
+	fauna.build(self)
 	_add_cave_mist()
 	_add_light_shafts()
 	_multimesh(_frond_mesh(), GRASS_MAT, fronds, frond_glow)
