@@ -24,7 +24,7 @@ import sys
 from collections import deque
 
 # Cells that carry a structure or prop: nothing near them is changed.
-KEEP_CLEAR = set("~_-|gd=PB^Lt123Hmcrev")  # floating markers (o k w f) are fine
+KEEP_CLEAR = set("~_-|gd=PB^Lt123HmcrevTXSGZ")  # floating markers (o k w f) are fine
 
 
 def load(path):

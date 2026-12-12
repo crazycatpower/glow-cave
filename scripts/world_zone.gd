@@ -1,8 +1,54 @@
 class_name WorldZone
 extends RefCounted
-## Defines the 14 interconnected biomes & wings of 幽光洞窟 (bounds, display name, fog & ambient tint).
+## The spring and its three tributaries share palettes with the standalone stages.
+
+## A stage map sets its own themed zones here (see StageDefs) before the level is
+## built; while it is set, every lookup uses it instead of the big cave's layout.
+static var stage_zones: Array[Dictionary] = []
+
+
+## The big cave's zone with this id (its colours and name), or the last zone.
+static func base(id: String) -> Dictionary:
+	var all := _palettes()
+	for z in all:
+		if z.id == id:
+			return z
+	return all[all.size() - 1]
+
 
 static func get_zones() -> Array[Dictionary]:
+	if not stage_zones.is_empty():
+		return stage_zones
+	return cave_zones()
+
+
+static var _regions: Array[Dictionary] = []
+
+
+static func cave_zones() -> Array[Dictionary]:
+	if not _regions.is_empty():
+		return _regions
+	_regions = [
+		_region("star_dome", "星 鐘 台", Rect2(-48,72,90,28)),
+		_region("spire", "提 燈 井", Rect2(-48,40,90,32)),
+		_region("grotto", "月 影 渡 口", Rect2(-124,20,106,52)),
+		_region("ruins", "沉 舟 水 道", Rect2(-124,-36,106,56)),
+		_region("fungal", "花 傘 長 廊", Rect2(28,20,104,38)),
+		_region("spore_shaft", "孢 子 河 床", Rect2(28,-36,104,56)),
+		_region("void_sanctum", "地 脈 之 心", Rect2(-18,-36,46,42)),
+		_region("crossroads", "三 泉 交 匯 處", Rect2(-18,6,46,34)),
+	]
+	return _regions
+
+
+static func _region(id: String, title: String, bounds: Rect2) -> Dictionary:
+	var region := base(id)
+	region.name = title
+	region.rect = bounds
+	return region
+
+
+static func _palettes() -> Array[Dictionary]:
 	return [
 		{
 			"id": "star_dome",

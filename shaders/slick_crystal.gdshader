@@ -49,6 +49,10 @@ vec4 voronoi3(vec3 x) {
 
 void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	if (CAMERA_POSITION_WORLD.z > 12.0) {
+		vec2 shift = (CAMERA_POSITION_WORLD.xy - v_world_pos.xy) * (0.82 * v_world_pos.z / CAMERA_POSITION_WORLD.z);
+		VERTEX += (inverse(MODEL_MATRIX) * vec4(shift, 0.0, 0.0)).xyz;
+	}
 	v_world_n = normalize(MODEL_NORMAL_MATRIX * NORMAL);
 }
 

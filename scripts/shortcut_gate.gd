@@ -14,7 +14,8 @@ const MOTE_SHADER := preload("res://shaders/soft_mote.gdshader")
 @export var gate_id := "gate_grotto"
 @export var size := Vector3(1.6, 5.2, 4.4)
 @export var gate_color := Color(0.35, 1.15, 1.35)
-@export_enum("impact", "absorb") var kind := "impact"
+@export_enum("impact", "absorb", "return") var kind := "impact"
+var keeper := ""
 
 var _broken := false
 var _mat: Material
@@ -43,6 +44,9 @@ func _rebuild() -> void:
 	col.shape = shape
 	add_child(col)
 
+	if kind == "return":
+		_build_sluice()
+		return
 	if kind == "absorb":
 		_build_membrane()
 		return
@@ -56,7 +60,7 @@ func _rebuild() -> void:
 		for i in cols:
 			var t := (float(i) + 0.5) / float(cols)
 			var rad := rng.randf_range(0.34, 0.5) * minf(size.x, 1.6) * 0.6
-			var hgt := size.y * rng.randf_range(0.78, 1.04) * (0.9 + 0.1 * sin(t * PI))
+			var hgt := size.y * rng.randf_range(0.97, 1.04)
 			var m := MeshInstance3D.new()
 			m.mesh = FX.crystal_prism(rad, hgt)
 			m.material_override = mat
@@ -87,6 +91,38 @@ func _rebuild() -> void:
 	glight.omni_range = 5.5
 	glight.position = Vector3(0.0, 0.0, 0.9)
 	add_child(glight)
+
+
+func _build_sluice() -> void:
+	var basalt := StandardMaterial3D.new()
+	basalt.albedo_color = Color("223544")
+	basalt.metallic = 0.32
+	var inlay := StandardMaterial3D.new()
+	inlay.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	inlay.albedo_color = gate_color
+	for i in 6:
+		var stone := MeshInstance3D.new()
+		var height := size.y / 6.0
+		stone.mesh = CrumblePlatform._smooth_beveled_slab(Vector3(size.x,height-0.025,1.1),i)
+		stone.position.y = (i - 2.5)*height
+		stone.material_override = basalt
+		add_child(stone)
+	for i in [-1,1]:
+		var band := MeshInstance3D.new()
+		var bar := BoxMesh.new()
+		bar.size = Vector3(0.055,size.y,0.065)
+		band.mesh = bar
+		band.position = Vector3(i*size.x*0.31,0,0.55)
+		band.material_override = inlay
+		add_child(band)
+	var seal := MeshInstance3D.new()
+	var gem := BoxMesh.new()
+	gem.size = Vector3(0.68,0.68,0.16)
+	seal.mesh = gem
+	seal.rotation.z = PI/4
+	seal.position.z = 0.64
+	seal.material_override = inlay
+	add_child(seal)
 
 
 ## A living curtain of dark goo: overlapping lumpy blobs with faint violet veins.
@@ -162,19 +198,25 @@ func _process(_delta: float) -> void:
 		for c in get_children():
 			if c is MeshInstance3D:
 				c.position.x = sin(_t * 1.3 + c.position.y) * 0.06 * b
-	var player := get_tree().get_first_node_in_group("player") as CharacterBody3D
-	if player == null:
+
+
+func closest_point(point: Vector3) -> Vector3:
+	return global_position + (point - global_position).clamp(-size * 0.5, size * 0.5)
+
+
+func _physics_process(_delta: float) -> void:
+	if Engine.is_editor_hint() or _broken or not Input.is_action_just_pressed("attack"):
 		return
-	var diff := player.global_position + Vector3(0.0, 0.4, 0.0) - global_position
-	var near := absf(diff.x) < size.x * 0.5 + 1.15 and absf(diff.y) < size.y * 0.5 + 0.6
-	if not near:
+	var player := get_tree().get_first_node_in_group("player") as Player
+	if not player:
 		return
+	var center := player._center()
+	var contact := closest_point(center)
 	if kind == "impact":
-		if (player.has_method("is_launching") and player.is_launching()) 				or (player.has_method("can_smash") and player.can_smash()):
+		if player.is_hard() and contact.distance_to(center) <= 0.95:
 			_shatter()
-	elif player.has_method("try_assimilate") and Input.is_action_just_pressed("attack"):
-		if player.try_assimilate(global_position):
-			_shatter()
+	elif kind == "absorb" and contact.distance_to(center) <= 1.65 and player.try_assimilate(contact):
+		_shatter()
 
 
 ## The hardened slime rammed into it.

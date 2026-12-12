@@ -129,9 +129,9 @@ func _contact() -> void:
 				var away := d.normalized() if d.length() > 0.05 else Vector3.UP
 				_player.velocity = away * maxf(spd * 0.75, 6.0) + Vector3(0.0, 2.0, 0.0)
 			else:
-				_player.on_hazard_hit()
+				_player.take_hit(global_position)
 		_:
-			_player.on_hazard_hit()
+			_player.take_hit(global_position)
 
 
 func _stun(away_dir: float) -> void:

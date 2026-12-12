@@ -208,12 +208,16 @@ func _shatter() -> void:
 
 
 func _reform() -> void:
+	var player := get_tree().get_first_node_in_group("player") as Player
+	if player:
+		var offset := (player._center() - global_position).abs() - size * 0.5
+		if offset.max(Vector3.ZERO).length() <= Player.BODY_R + 0.05:
+			_timer = 0.12
+			return
 	_state = 0
 	_col.disabled = false
 	_mesh_node.visible = true
 	_mat.emission_energy_multiplier = 0.20
 	if _core_mat:
 		_core_mat.albedo_color.a = 0.42
-	_mesh_node.scale = Vector3(0.2, 0.2, 0.2)
-	var tw := create_tween()
-	tw.tween_property(_mesh_node, "scale", Vector3.ONE, 0.28).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_mesh_node.scale = Vector3.ONE

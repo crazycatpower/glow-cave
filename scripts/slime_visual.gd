@@ -88,6 +88,7 @@ var _ring := PackedVector2Array()  # shader copy, metres, y up
 # Pseudopod: the tentacle is the jelly outline itself pulled out toward [member arm_tip].
 var arm_on := false
 var arm_tip := Vector3.ZERO  # world
+var contact_normal := Vector2.ZERO
 var arm_wiggle := 0.0  # 0..1 sideways wave while it shoots out
 var arm_sag := 0.0     # metres of droop when the rope is slack
 var _arm_amt := 0.0
@@ -978,6 +979,17 @@ func _arm_ring(c3: Vector2, dt: float) -> PackedVector2Array:
 			target += side * hw * sgn * signf(j)
 		elif arm_sucker:
 			target += dir * tip_hw * 0.6 * _arm_pulse  # sucker presses flat onto the rock
+		if aj <= 2 and arm_sucker and contact_normal.length_squared() > 0.5 and L > r * 1.5:
+			# Spread the lip along the actual surface, even on oblique grabs.
+			var tangent := contact_normal.orthogonal()
+			if tangent.dot(side) < 0.0:
+				tangent = -tangent
+			if aj == 0:
+				target = tip - contact_normal * 0.09
+			elif aj == 1:
+				target = tip + tangent * sgn * signf(j) * r * (0.51 + 0.18 * _arm_pulse)
+			else:
+				target = tip + contact_normal * 0.15 - dir * 0.09 + tangent * sgn * signf(j) * r * 0.22
 		var idx := (k + j + NS) % NS
 		out[idx] = out[idx].lerp(target, _arm_amt)
 	_body_mat.set_shader_parameter("arm_len", L)

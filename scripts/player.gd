@@ -22,6 +22,10 @@ extends CharacterBody3D
 ##                  caves); next to a shadow membrane it dissolves the membrane.
 
 signal fell
+signal hp_changed(hp: int, max_hp: int)
+## Thorns or a pit cost a heart and send the slime back to the last safe spot;
+## main fades the screen and then calls warp_to_safe().
+signal hazard_warp
 signal abilities_changed
 signal form_changed(form_id: int)
 
@@ -68,7 +72,7 @@ const SQUISH_R := 0.29  # flattened collision sphere radius while holding Down
 @export var tentacle_range := 10.5
 @export var tentacle_speed := 52.0
 @export var reel_speed := 4.5
-@export var sticky_auto_reel := 1.1  # 黏性: the tentacle slowly shrinks on its own (m/s)
+@export var sticky_auto_reel := 0.0  # m/s when hanging without vertical input
 @export var swing_accel := 9.0
 @export var tug_speed := 9.0
 @export_group("Metroidvania")
@@ -76,6 +80,8 @@ const SQUISH_R := 0.29  # flattened collision sphere radius while holding Down
 @export var has_elastic := true
 @export var has_assimilate := true
 @export var kill_y := -64.0
+@export_group("Health")
+@export var max_hp := 4
 
 @onready var visual: SlimeVisual = $Visual
 @onready var collision: CollisionShape3D = $Collision
@@ -118,6 +124,7 @@ var _tent_held := false
 var _tent_dir := Vector3.UP
 var _tent_len := 0.0
 var _tent_anchor := Vector3.ZERO
+var _grip_normal := Vector3.ZERO
 var _tent_tip := Vector3.ZERO
 var _tent_tip_vel := Vector3.ZERO
 var _tent_droop_t := 0.0
@@ -149,6 +156,8 @@ var _bench_pos := Vector3.ZERO
 var _safe_timer := 0.0
 var _look_timer := 0.0
 var _dead := false
+var hp := 4
+var _warping := false
 var _invuln := 0.0
 var _cam_offset := Vector3(0.0, 1.4, 23.5)
 var _cam_world := Vector3.ZERO
@@ -172,6 +181,7 @@ var _aim_hit_ring: MeshInstance3D
 func _ready() -> void:
 	add_to_group("player")
 	_safe_pos = global_position
+	hp = max_hp
 	_bench_pos = global_position
 	_probe_shape.radius = BODY_R + 0.42
 	floor_snap_length = 0.0
@@ -555,11 +565,52 @@ func has_ability(ability_id: String) -> bool:
 func rest_at_bench(pos: Vector3) -> void:
 	_bench_pos = pos
 	_safe_pos = pos
+	heal(max_hp)
 	visual.squash(0.75)
 
 
+## Root lanterns: the slime comes back here when it loses its last heart.
 func set_checkpoint(pos: Vector3) -> void:
 	_safe_pos = pos
+	_bench_pos = pos
+	heal(max_hp)
+
+
+func heal(amount: int) -> void:
+	var before := hp
+	hp = clampi(hp + amount, 0, max_hp)
+	if hp != before:
+		hp_changed.emit(hp, max_hp)
+
+
+## An enemy hit: one heart, a knock back away from the attacker and a moment of
+## invulnerability. The last heart ends in death and the checkpoint.
+func take_hit(from: Vector3) -> void:
+	if _dead or _warping or _invuln > 0.0:
+		return
+	hp -= 1
+	hp_changed.emit(hp, max_hp)
+	if hp <= 0:
+		_trigger_death(true)
+		return
+	if _sling_active:
+		_cancel_sling()
+	_charging = false
+	_release_tentacle(false)
+	_stuck = false
+	_anchored = false
+	_regrab = 0.35
+	var away := _center() - from
+	away.z = 0.0
+	away = away.normalized() if away.length() > 0.05 else Vector3(-facing, 0.0, 0.0)
+	velocity = Vector3(signf(away.x) * 6.5 if absf(away.x) > 0.1 else away.x * 6.5, 5.5, 0.0)
+	_invuln = 1.4
+	_hitstop = 0.09
+	_shake = maxf(_shake, 0.24)
+	visual.squash(0.7)
+	_play_sfx("hurt", -3.0, randf_range(1.05, 1.2))
+	FX.burst_3d(get_parent(), _center(), Color(0.32, 1.1, 1.08, 0.85), 12,
+		Vector2(2.5, 6.0), away, 120.0, -18.0, Vector2(0.3, 0.7), 0.5, true)
 
 
 ## Bounce mushrooms fling the slime straight up (scaled for the slow, floaty fall).
@@ -612,9 +663,39 @@ func _trigger_death(spawn_splatter := true) -> void:
 
 
 func on_hazard_hit() -> void:
-	if _dead or _invuln > 0.0:
+	if _dead or _warping or _invuln > 0.0:
 		return
-	_trigger_death(true)
+	_hazard_loss()
+
+
+## Thorns and pits: one heart, then back to the last safe ground (Hollow Knight style).
+func _hazard_loss() -> void:
+	hp -= 1
+	hp_changed.emit(hp, max_hp)
+	if hp <= 0:
+		_trigger_death(true)
+		return
+	if _sling_active:
+		_cancel_sling()
+	_warping = true
+	_shake = maxf(_shake, 0.22)
+	_play_sfx("hurt", -2.0, randf_range(0.95, 1.08))
+	FX.burst_3d(get_parent(), _center(), Color(0.32, 1.1, 1.08, 0.85), 14,
+		Vector2(2.5, 6.5), Vector3.UP, 150.0, -20.0, Vector2(0.35, 0.8), 0.6, true)
+	visual.visible = false
+	set_physics_process(false)
+	hazard_warp.emit()
+	if hazard_warp.get_connections().is_empty():
+		warp_to_safe()
+
+
+func warp_to_safe() -> void:
+	var keep := hp
+	_bench_respawn_at(_safe_pos)
+	hp = keep
+	_warping = false
+	_invuln = 1.0
+	set_physics_process(true)
 
 
 ## 同化 on a gate or other target. Returns true when the slime can do it.
@@ -962,6 +1043,8 @@ func _air(delta: float, input: Vector2) -> void:
 			continue
 		cn = cn.normalized()
 		var into := -pre.dot(cn)
+		if _launch_t > 0.0 and into > 8.0 and col.get_collider() is ShortcutGate:
+			col.get_collider().smash_by_player(pre)
 		if _is_elastic():
 			if _elastic_contact(pre, cn, into, col.get_collider()):
 				return
@@ -1206,7 +1289,7 @@ func _hard_move(delta: float, input: Vector2) -> void:
 		cn = cn.normalized()
 		var into := -pre.dot(cn)
 		var hit := col.get_collider()
-		if hit and hit.has_method("smash_by_player") and pre.length() > 2.5:
+		if hit and hit.has_method("smash_by_player") and into > 2.5:
 			hit.smash_by_player(pre)
 		if into > 7.0:
 			var k := clampf(into / hard_max_fall, 0.3, 1.0)
@@ -1256,7 +1339,8 @@ func _update_tentacle(delta: float) -> void:
 			q.exclude = [get_rid()]
 			var hit := get_world_3d().direct_space_state.intersect_ray(q)
 			if not hit.is_empty():
-				_tent_anchor = (hit.position as Vector3) + (hit.normal as Vector3) * 0.04
+				_grip_normal = hit.normal
+				_tent_anchor = (hit.position as Vector3) + _grip_normal * 0.04
 				_tent_anchor.z = 0.0
 				_tent_len = c.distance_to(_tent_anchor)
 				if _tentacle_can_grip(hit.collider):
@@ -1507,7 +1591,8 @@ func _rope_physics(delta: float, input: Vector2) -> void:
 		var damp := 0.15 if input.x != 0.0 else 0.45
 		velocity -= tan_base * vt * (1.0 - exp(-damp * delta))
 
-	if d > free:
+	var passive_grip := form == Form.NORMAL and absf(input.y) <= 0.3
+	if d > free or (passive_grip and d - velocity.dot(dir) * delta > free):
 		var outward := -velocity.dot(dir)
 		if form == Form.ELASTIC:
 			velocity += dir * (d - free) * 64.0 * delta
@@ -1517,6 +1602,14 @@ func _rope_physics(delta: float, input: Vector2) -> void:
 			if outward > 0.0:
 				velocity += dir * outward
 			velocity += dir * clampf((d - free) / delta * 0.55, 0.0, 12.0)
+		elif passive_grip:
+			# Under load the gel yields a little, then settles. Only damp radial
+			# motion, leaving pendulum momentum and manual reeling intact.
+			var stretch := d - free
+			var radial_speed := outward - gravity * dir.y * delta
+			var pull := maxf(0.0, 145.0 * stretch + 13.0 * radial_speed)
+			var correction := maxf(pull * delta, outward - maxf(0.46 - stretch, 0.0) / delta)
+			velocity += dir * minf(correction, maxf(0.0, outward + 6.0))
 		else:
 			if outward > 0.0:
 				velocity += dir * outward
@@ -1686,6 +1779,7 @@ func _rope_goo_fx(delta: float) -> void:
 ## that reaches the flying tip, the anchor, or the nearest rock corner the rope is bent
 ## around; past that corner the goo continues as a tube glued around each corner.
 func _draw_tentacle(delta: float) -> void:
+	visual.contact_normal = Vector2(_grip_normal.x, _grip_normal.y) if _tent_state == Tent.ATTACHED and _wraps.is_empty() else Vector2.ZERO
 	if _tent_state == Tent.IDLE:
 		visual.set_arm(false, Vector3.ZERO)
 		if _rope_vis:
@@ -1710,6 +1804,10 @@ func _draw_tentacle(delta: float) -> void:
 			if d >= free * 0.98:
 				var dir := (piv - c) / maxf(d, 0.01)
 				var pull_vis := clampf((d - free) / 2.5, 0.18, 0.85) if form == Form.ELASTIC else (0.12 if form == Form.HARD else 0.32)
+				if form == Form.NORMAL:
+					var load_factor := smoothstep(0.0, 0.38, d - free)
+					pull_vis = 0.19 + 0.35 * load_factor
+					thin *= 1.0 - 0.22 * load_factor
 				visual.sling_pull = Vector2(dir.x, dir.y) * pull_vis
 		Tent.EXTEND:
 			chain = [c + _tent_dir * _tent_len]
@@ -1740,12 +1838,14 @@ func _draw_tentacle(delta: float) -> void:
 
 func _try_absorb_crystal() -> void:
 	var best: Node3D = null
-	var best_d := 2.6
+	var best_d := 0.0
 	for n in get_tree().get_nodes_in_group("absorbable"):
 		var node := n as Node3D
 		if node == null or (node.has_method("can_absorb") and not node.can_absorb()):
 			continue
-		var d := node.global_position.distance_to(global_position)
+		# Big things (bosses) can be reached from further away.
+		var reach: float = node.absorb_range() if node.has_method("absorb_range") else 2.6
+		var d := node.global_position.distance_to(global_position) - reach
 		if d < best_d:
 			best_d = d
 			best = node
@@ -1875,8 +1975,8 @@ func _after_move(delta: float, input: Vector2) -> void:
 	if GRASS_MAT:
 		GRASS_MAT.set_shader_parameter("player_pos", global_position)
 
-	if not _dead and global_position.y < kill_y:
-		_trigger_death(true)
+	if not _dead and not _warping and global_position.y < kill_y:
+		_hazard_loss()
 
 
 func _play_sfx(sound_name: String, vol := 0.0, pitch := 1.0) -> void:
@@ -1888,7 +1988,8 @@ func _ground_at(dx: float) -> bool:
 	var from := global_position + Vector3(dx, 0.14, 0.0)
 	var q := PhysicsRayQueryParameters3D.create(from, from + Vector3(0.0, -0.45, 0.0))
 	q.exclude = [get_rid()]
-	return not get_world_3d().direct_space_state.intersect_ray(q).is_empty()
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	return not hit.is_empty() and not (hit.collider is MovingPlatform or hit.collider is CrumblePlatform or hit.collider is ShortcutGate)
 
 
 func _splat_at(pos: Vector3, strength: float) -> void:
@@ -1905,9 +2006,15 @@ func reset_camera() -> void:
 
 
 func respawn() -> void:
-	# Always respawn at the last rested checkpoint (癒光靈泉).
-	global_position = _bench_pos
+	# Always respawn at the last checkpoint (癒光靈泉 or root lantern), healed.
+	_bench_respawn_at(_bench_pos)
 	_safe_pos = _bench_pos
+	hp = max_hp
+	hp_changed.emit(hp, max_hp)
+
+
+func _bench_respawn_at(pos: Vector3) -> void:
+	global_position = pos
 	velocity = Vector3.ZERO
 	_stuck = false
 	_anchored = false

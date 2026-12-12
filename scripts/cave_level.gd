@@ -60,7 +60,57 @@ func _ready() -> void:
 	_build_collision()
 	_build_props()
 	_decorate()
+	if map_path == "res://levels/cave_map.txt":
+		_build_wayposts()
+		_guide_lights([Vector2i(53,36),Vector2i(53,30),Vector2i(53,26)], Color("ffc858"))
+		_guide_lights([Vector2i(35,32),Vector2i(32,31),Vector2i(28,31)], Color("68ffea"))
+		_guide_lights([Vector2i(85,36),Vector2i(87,32),Vector2i(91,29)], Color("ffa0da"))
+		_guide_lights([Vector2i(64,45),Vector2i(64,51),Vector2i(64,56)], Color("ffdf92"))
 	_configure_distance_fades.call_deferred()
+
+
+func light_return(id: String, color: Color) -> void:
+	# These streams run from each shrine through its own sluice to the spring.
+	match id:
+		"elastic":
+			_guide_lights([Vector2i(12,45),Vector2i(26,43),Vector2i(36,45),Vector2i(43,44),Vector2i(53,45),Vector2i(62,45)],color,true)
+		"ceiling":
+			_guide_lights([Vector2i(114,38),Vector2i(116,41),Vector2i(115,45),Vector2i(109,44),Vector2i(101,45),Vector2i(89,43),Vector2i(75,45),Vector2i(66,45)],color,true)
+		"assimilate":
+			_guide_lights([Vector2i(71,11),Vector2i(75,12),Vector2i(75,27),Vector2i(68,28),Vector2i(65,32),Vector2i(64,37)],color,true)
+
+
+func _guide_lights(cells: Array[Vector2i], color: Color, flowing := false) -> void:
+	var path := Curve3D.new()
+	for cell in cells:
+		path.add_point(cell_center(cell.x, cell.y) + Vector3(0, 0, -1.0))
+	var mesh := QuadMesh.new()
+	mesh.size = Vector2.ONE * 0.64
+	var trail := MultiMesh.new()
+	trail.transform_format = MultiMesh.TRANSFORM_3D
+	trail.use_colors = true
+	trail.use_custom_data = flowing
+	trail.mesh = mesh
+	trail.instance_count = ceili(path.get_baked_length() / 0.72)
+	for i in trail.instance_count:
+		var point := path.sample_baked(i * 0.72)
+		point.x += sin(i * 0.43) * 0.33
+		var scale_factor := 1.0 if i % 4 == 0 else 0.42
+		if flowing:
+			scale_factor *= 1.65
+		trail.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * scale_factor), point))
+		trail.set_instance_color(i, Color.WHITE)
+		if flowing:
+			trail.set_instance_custom_data(i,Color(float(i%18)/18.0,0,0))
+	var mat := ShaderMaterial.new()
+	mat.shader = MOTE_SHADER
+	mat.set_shader_parameter("tint", color)
+	mat.set_shader_parameter("flowing", flowing)
+	var swarm := MultiMeshInstance3D.new()
+	swarm.multimesh = trail
+	swarm.material_override = mat
+	swarm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(swarm)
 
 
 # ------------------------------------------------------------------ grid
@@ -596,6 +646,45 @@ func _add_static(node_name: String, faces: PackedVector3Array, group: String) ->
 
 # ------------------------------------------------------------------ props
 
+# Each marker stands on a solid landing, one row above its supporting cell.
+const WAYPOSTS := {
+	Vector2i(62,38): "← 小浪　↖ 燈芯　阿藤 →",
+	Vector2i(51,38): "燈芯 ↗",
+	Vector2i(68,46): "↙ 地脈之心",
+}
+
+
+func _build_wayposts() -> void:
+	var stone := StandardMaterial3D.new()
+	stone.albedo_color = Color("243442")
+	var trim := StandardMaterial3D.new()
+	trim.albedo_color = Color("b18750")
+	trim.metallic = 0.45
+	trim.emission_enabled = true
+	trim.emission = Color("674624")
+	for cell: Vector2i in WAYPOSTS:
+		var post := Node3D.new()
+		post.position = cell_center(cell.x,cell.y) + Vector3(0,-CELL*0.5,-0.85)
+		_add(post)
+		var label := Label3D.new()
+		label.text = WAYPOSTS[cell]
+		label.font_size = 48
+		label.pixel_size = 0.012
+		label.modulate = Color("ffdfa0")
+		label.outline_size = 5
+		label.position = Vector3(0,1.52,0.25)
+		post.add_child(label)
+		var w := label.text.length() * 0.59 + 0.48
+		for part in [[0.32,1.55,0.3,0.59,stone],[0.87,0.44,0.64,0.15,stone],
+				[w,1.06,0.34,1.52,trim],[w-0.12,0.92,0.44,1.52,stone]]:
+			var piece := MeshInstance3D.new()
+			var box := BoxMesh.new()
+			box.size = Vector3(part[0],part[1],part[2])
+			piece.mesh = box
+			piece.position.y = part[3]
+			piece.material_override = part[4]
+			post.add_child(piece)
+
 const RELICS := {
 	"1": {"id": "ceiling", "title": "倒 掛 黏 附",
 		"sub": "「當大地被深淵與荊棘吞沒，真正的行者學會向著穹頂行走。」\n黏液變得更濃稠：現在連天花板也能倒掛爬行", "color": Color(0.78, 0.48, 1.45)},
@@ -604,6 +693,24 @@ const RELICS := {
 	"3": {"id": "assimilate", "title": "同 化",
 		"sub": "「欲驅散長夜，必先將星芒納入體內，親手消融阻擋前路的濁影。」\n靠近發光結晶或暗影膜按 J 吸收：結晶讓你發光，暗影膜會被溶解", "color": Color(1.4, 1.25, 0.55)},
 }
+
+# Several tablets share a biome. Use the stone's cell for each keeper's message.
+const SPRING_NOTES := {
+	Vector2i(68,38): "「以前，泉口能聽見三種聲音。西邊的槳，北邊的鐘，東邊的鼓。\n每響起一聲，井底就會回應一下。」",
+	Vector2i(60,46): "「閘門只聽得懂泉螢的聲音。帶牠們回來，三條支流就又能流進這口井。」",
+	Vector2i(59,62): "「地脈之心睡前請我答應牠一件事。\n『要是孩子們回來了，記得叫醒我。』」",
+	Vector2i(72,62): "「我在井底數過三十六顆光點。每找回十二顆，胸口就多一聲心跳。」",
+	Vector2i(56,10): "「敲三下，等一等。要是還有第四聲，\n那就是燈芯在東邊的鐘樓回答你。」",
+	Vector2i(41,20): "「井裡的燈每熄一盞，燈芯就把自己的火分出去一點。\n最後兩盞，我替牠藏在這裡了。」",
+	Vector2i(78,12): "「當年提燈人爬左井上班，從右井滑回家。\n燈芯會替最後離開的人開閘。」",
+	Vector2i(44,38): "「渡船還會來的。等它靠岸，或用觸手抓住頭頂的石梁。」",
+	Vector2i(8,45): "「最後一班船，小浪沒上去。牠說，還有一滴水不會游泳。」",
+	Vector2i(32,53): "「船沉的時候，小浪把兩盞舷燈繫在一起。\n一盞照水底，一盞照回去的路。」",
+	Vector2i(80,38): "「阿藤把菇傘當鼓。踩第一下，往上跳。\n踩第二下，伸手抓緊棘床上方的石頂。」",
+	Vector2i(110,39): "「我倒掛著數經過的人。最後一個人走了好久，\n東邊的鼓還在響。原來是我自己的心跳。」",
+	Vector2i(108,54): "「我把兩粒發光的種子埋在河床下。\n水回來的那一天，牠們會長成一對傘。」",
+}
+
 
 const LORE_BY_ZONE := {
 	"crossroads": "「最初的一滴靈液自泉眼甦醒，\n循著殘存的微光，傾聽地脈失落的低語。」",
@@ -690,7 +797,7 @@ func _build_props() -> void:
 					sh.relic_color = spec.color
 					sh.position = Vector3(p.x, floor_y(c, r), 0.0)
 					_add(sh)
-				"g", "d":
+				"g", "d", "R":
 					var r1 := r
 					while ch(c, r1 + 1) == k:
 						r1 += 1
@@ -699,6 +806,10 @@ func _build_props() -> void:
 					gate.gate_id = "gate_%d_%d" % [c, r]
 					gate.name = gate.gate_id
 					gate.kind = "impact" if k == "g" else "absorb"
+					if k == "R":
+						gate.kind = "return"
+						gate.keeper = {53:"elastic",71:"assimilate",75:"ceiling"}[c]
+						gate.gate_color = {53:Color("63ebff"),71:Color("ffdb85"),75:Color("ca9aff")}[c]
 					var hgt := (r1 - r + 1) * CELL
 					gate.size = Vector3(1.6, hgt, 4.4)
 					gate.position = Vector3(p.x, Y_TOP - r * CELL - hgt * 0.5, 0.0)
@@ -747,17 +858,17 @@ func _build_props() -> void:
 				"-":
 					var mp_h := MovingPlatform.new()
 					mp_h.size = Vector3(4.4, 1.0, 3.8)
-					mp_h.travel = Vector3(5.2, 0.0, 0.0)
-					mp_h.speed = 0.92
+					mp_h.travel.x = 6.8 if map_path == "res://levels/cave_map.txt" else 5.2
 					mp_h.phase_offset = float((c * 3 + r) % 6) * 1.05
 					mp_h.position = p
 					_add(mp_h)
 				"|":
 					var mp_v := MovingPlatform.new()
 					mp_v.size = Vector3(4.2, 1.0, 3.8)
-					mp_v.travel = Vector3(0.0, 5.6, 0.0)
-					mp_v.speed = 0.84
-					mp_v.phase_offset = float((c + r * 3) % 6) * 1.05
+					var lift := map_path == "res://levels/cave_map.txt"
+					mp_v.travel = Vector3(0.0, 22.75 if lift else 5.6, 0.0)
+					mp_v.speed = 0.39 if lift else 0.84
+					mp_v.phase_offset = -PI * 0.5 if lift else float((c + r * 3) % 6) * 1.05
 					mp_v.position = p
 					_add(mp_v)
 				"t":
@@ -766,6 +877,8 @@ func _build_props() -> void:
 					tab.tablet_id = "lore_%s_%d_%d" % [zid_t, c, r]
 					tab.name = tab.tablet_id
 					tab.lore_text = String(LORE_BY_ZONE.get(zid_t, LORE_BY_ZONE["crossroads"]))
+					if map_path == "res://levels/cave_map.txt":
+						tab.lore_text = SPRING_NOTES.get(Vector2i(c, r), tab.lore_text)
 					var mcol: Color = zone.map_color
 					tab.rune_color = mcol.lightened(0.38)
 					tab.position = Vector3(p.x, floor_y(c, r), 0.0)
@@ -789,6 +902,33 @@ func _build_props() -> void:
 					bat.kind = ShadeEnemy.Kind.BAT
 					bat.position = Vector3(p.x, ceiling_y(c, r) - 0.45, 0.0)
 					_add(bat)
+				"T":
+					var chest := TreasureChest.new()
+					chest.name = "TreasureChest"
+					chest.position = Vector3(p.x, floor_y(c, r), -0.3)
+					_add(chest)
+				"X":
+					var portal := ExitPortal.new()
+					portal.name = "ExitPortal"
+					portal.position = Vector3(p.x, floor_y(c, r), -0.6)
+					_add(portal)
+				"Z":
+					var spawn := Marker3D.new()
+					spawn.name = "BossSpawn"
+					spawn.add_to_group("boss_spawn")
+					spawn.position = Vector3(p.x, floor_y(c, r), 0.0)
+					_add(spawn)
+				"S", "G":
+					var r1 := r
+					while ch(c, r1 + 1) == k:
+						r1 += 1
+						done[Vector2i(c, r1)] = true
+					var bar := StageBarrier.new()
+					bar.mode = "seal" if k == "S" else "arena"
+					var hgt := (r1 - r + 1) * CELL
+					bar.size = Vector3(CELL, hgt, 4.4)
+					bar.position = Vector3(p.x, Y_TOP - r * CELL - hgt * 0.5, 0.0)
+					_add(bar)
 				"H":
 					var heart := LeylineHeart.new()
 					heart.name = "LeylineHeart"
@@ -881,7 +1021,8 @@ func is_air(c: int, r: int) -> bool:
 
 func _air(c: int, r: int) -> bool:
 	var k := ch(c, r)
-	return not solid(c, r) and k != "~" and k != "_" and k != "-" and k != "|" and k != "/" and k != "\\"
+	return not solid(c, r) and k != "~" and k != "_" and k != "-" and k != "|" and k != "/" and k != "\\" \
+		and k != "S" and k != "G"
 
 
 func _decorate() -> void:

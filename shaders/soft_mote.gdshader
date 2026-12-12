@@ -5,8 +5,13 @@ render_mode unshaded, blend_add, depth_draw_never, cull_disabled, fog_disabled;
 uniform vec4 tint : source_color = vec4(1.0, 1.0, 1.0, 1.0);
 uniform float core_sharpness : hint_range(1.0, 12.0) = 5.5;
 uniform float halo_strength : hint_range(0.0, 2.0) = 0.65;
+uniform bool flowing = false;
 
 void vertex() {
+	if (flowing) {
+		float wave = 0.5 + 0.5 * cos(6.283185 * (INSTANCE_CUSTOM.x - TIME * 0.54));
+		COLOR.a *= 0.12 + 0.88 * pow(wave, 3.0);
+	}
 	// Spherical billboard preserving particle scale & vertex color.
 	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(
 		vec4(normalize(INV_VIEW_MATRIX[0].xyz) * length(MODEL_MATRIX[0].xyz), 0.0),

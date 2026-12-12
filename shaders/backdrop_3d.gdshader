@@ -10,6 +10,9 @@ uniform vec3 ambient_tint : source_color = vec3(0.24, 0.38, 0.50);
 uniform float layer_haze : hint_range(0.0, 1.0) = 0.45;
 uniform float rim_strength : hint_range(0.0, 1.5) = 0.45;
 uniform float sway_amount : hint_range(0.0, 1.0) = 0.0;
+uniform sampler2D vistas : source_color, filter_linear, repeat_disable;
+uniform vec4 biomes = vec4(1., 0., 0., 0.);
+uniform float energy = 1.0;
 
 varying vec3 v_world_pos;
 varying vec3 v_world_n;
@@ -69,5 +72,16 @@ void fragment() {
 	float moss = smoothstep(0.62, 0.94, v_world_n.y) * smoothstep(0.42, 0.78, n2);
 	hazed += mix(vec3(0.05, 0.20, 0.22), ambient_tint * 0.36, 0.4) * moss * (1.0 - layer_haze * 0.7);
 
-	ALBEDO = max(hazed, vec3(0.0));
+	// The distant landscape spans one viewport plus a margin for camera travel.
+	vec2 pan = clamp((CAMERA_POSITION_WORLD.xy - vec2(60.,22.)) / vec2(184.,-78.), vec2(-1.), vec2(1.));
+	vec2 uv = (SCREEN_UV - 0.5) * 0.416 + 0.25 + pan * 0.037;
+	vec3 view_color = texture(vistas, uv).rgb * biomes.x
+		+ texture(vistas, uv + vec2(0.5,0.)).rgb * biomes.y
+		+ texture(vistas, uv + vec2(0.,0.5)).rgb * biomes.z
+		+ texture(vistas, uv + vec2(0.5)).rgb * biomes.w;
+	float shafts = pow(0.5 + 0.5 * sin(uv.x * 66.0 + uv.y * 17.0 + TIME * 0.29), 6.);
+	float depth = 1.0 - 0.32 * smoothstep(0.32, 0.76, SCREEN_UV.y);
+	vec3 art = view_color * (0.23 + 0.07 * shafts) * energy * depth + fog_tint * 0.44;
+	float coverage = smoothstep(0.15,0.82,layer_haze);
+	ALBEDO = mix(hazed * 0.63, art, 0.49 + 0.51 * coverage);
 }

@@ -8,6 +8,7 @@ extends Node3D
 ## - Softly swaying out-of-focus foreground ceiling vines for 2.5D parallax depth
 
 const BACKDROP_SHADER := preload("res://shaders/backdrop_3d.gdshader")
+const VISTAS := preload("res://materials/spring_vistas.png")
 const SOFT_MOTE_SHADER := preload("res://shaders/soft_mote.gdshader")
 
 @export var level_width := 155.0
@@ -15,6 +16,30 @@ const SOFT_MOTE_SHADER := preload("res://shaders/soft_mote.gdshader")
 @export var backdrop_seed := 42
 
 var _layer_mats: Array[ShaderMaterial] = []
+const Woodland := preload("res://scripts/woodland_layers.gd")
+var _layers: Woodland
+var _weights := Vector4(1, 0, 0, 0)
+var _exposure := 1.0
+
+
+func blend_vista(zone: String, fraction: float, restored: bool) -> void:
+	var target := Vector4(1, 0, 0, 0)
+	var energy := 1.0
+	match zone:
+		"grotto", "ruins", "rail_depths", "conduit":
+			target = Vector4(0, 1, 0, 0)
+		"fungal", "spore_shaft":
+			target = Vector4(0, 0, 1, 0)
+		"abyss", "void_sanctum":
+			target = Vector4(0, 0, 0, 1)
+			energy = 0.48 if restored else 0.15
+		"star_dome", "spire", "frost_tower", "prism", "amber_wells":
+			target = Vector4(0, 0, 0, 1)
+	_weights = _weights.lerp(target, fraction)
+	_exposure = lerpf(_exposure, energy, fraction)
+	for mat in _layer_mats:
+		mat.set_shader_parameter("biomes", _weights)
+		mat.set_shader_parameter("energy", _exposure)
 
 
 func _ready() -> void:
@@ -25,6 +50,8 @@ func _ready() -> void:
 
 
 func set_biome_atmosphere(fog_col: Color, amb_col: Color) -> void:
+	if _layers:
+		_layers.light_color(amb_col.lightened(0.32))
 	for m in _layer_mats:
 		if m:
 			m.set_shader_parameter("fog_tint", fog_col)
@@ -34,6 +61,7 @@ func set_biome_atmosphere(fog_col: Color, amb_col: Color) -> void:
 func _make_backdrop_mat(base_col: Color, haze: float, rim: float, sway := 0.0, cull_off := false) -> ShaderMaterial:
 	var sm := ShaderMaterial.new()
 	sm.shader = BACKDROP_SHADER
+	sm.set_shader_parameter("vistas", VISTAS)
 	sm.set_shader_parameter("base_tint", base_col)
 	sm.set_shader_parameter("fog_tint", Color(0.115, 0.215, 0.305))
 	sm.set_shader_parameter("ambient_tint", Color(0.24, 0.38, 0.50))
@@ -350,60 +378,11 @@ func _make_curved_tendril() -> ArrayMesh:
 	return st.commit()
 
 
-## Dark, out-of-focus foreground framing vines hanging gently from high ceilings.
 func _build_foreground() -> void:
-	var terrain := get_node_or_null("../Level/Terrain")
-	if terrain == null:
+	var cave := get_node_or_null("../Level/Terrain") as CaveLevel
+	if not cave:
 		return
-	var rng := RandomNumberGenerator.new()
-	rng.seed = backdrop_seed + 7
-	var fg := Node3D.new()
-	fg.top_level = true
-	add_child(fg)
-
-	var fg_mat := StandardMaterial3D.new()
-	fg_mat.albedo_color = Color(0.012, 0.022, 0.034)
-	fg_mat.roughness = 0.94
-	fg_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	fg_mat.rim_enabled = true
-	fg_mat.rim = 0.35
-	fg_mat.rim_tint = 0.25
-
-	var vine := _make_curved_tendril()
-	var leaf := SphereMesh.new()
-	leaf.radius = 0.17
-	leaf.height = 0.12
-	leaf.radial_segments = 8
-	leaf.rings = 4
-
-	for body in terrain.get_children():
-		if not (body is Node3D) or body.get("size") == null:
-			continue
-		var sz: Vector3 = body.get("size")
-		var pos: Vector3 = body.position
-		var bottom := pos.y - sz.y * 0.5
-		if body.get("stalactites") and int(body.get("stalactites")) > 0:
-			var count := maxi(1, int(sz.x / 15.0))
-			for i in count:
-				var vx := rng.randf_range(pos.x - sz.x * 0.45, pos.x + sz.x * 0.45)
-				var vlen := rng.randf_range(4.0, 8.0)
-				var vz := rng.randf_range(7.5, 9.5)
-				var curve_amp := rng.randf_range(0.3, 0.75) * (-1.0 if rng.randf() < 0.5 else 1.0)
-				var m := MeshInstance3D.new()
-				m.mesh = vine
-				m.material_override = fg_mat
-				m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				m.scale = Vector3(curve_amp, vlen, 1.0)
-				m.position = Vector3(vx, bottom + 0.5, vz)
-				fg.add_child(m)
-				for k in rng.randi_range(3, 5):
-					var frac := rng.randf_range(0.2, 0.90)
-					var cx := sin(frac * PI * 1.15) * 0.55 * curve_amp
-					var l := MeshInstance3D.new()
-					l.mesh = leaf
-					l.material_override = fg_mat
-					l.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-					l.position = Vector3(vx + cx + rng.randf_range(-0.12, 0.12), bottom + 0.5 - frac * vlen, vz)
-					l.rotation.z = rng.randf_range(-1.0, 1.0)
-					l.scale = Vector3(rng.randf_range(0.8, 1.45), 0.75, 0.6)
-					fg.add_child(l)
+	_layers = Woodland.new()
+	_layers.top_level = true
+	add_child(_layers)
+	_layers.plant(cave, backdrop_seed + 7)

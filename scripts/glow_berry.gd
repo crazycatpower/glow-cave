@@ -44,8 +44,12 @@ func can_absorb() -> bool:
 	return _t > 0.25
 
 
+## Soaking up a berry also mends one heart.
 func absorb() -> void:
 	remove_from_group("absorbable")
+	var pl := get_tree().get_first_node_in_group("player")
+	if pl and pl.has_method("heal"):
+		pl.heal(1)
 	queue_free()
 
 

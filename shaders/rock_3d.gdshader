@@ -56,6 +56,12 @@ float ridged(vec3 p) {
 
 void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	// Keep the apparent outline close to the z=0 collision plane. Without
+	// this correction the thick foreground face can hide a narrow opening.
+	if (CAMERA_POSITION_WORLD.z > 12.0) {
+		vec2 shift = (CAMERA_POSITION_WORLD.xy - v_world_pos.xy) * (0.82 * v_world_pos.z / CAMERA_POSITION_WORLD.z);
+		VERTEX += (inverse(MODEL_MATRIX) * vec4(shift, 0.0, 0.0)).xyz;
+	}
 	v_world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 }
 
@@ -171,6 +177,18 @@ void fragment() {
 	// Fungal mycelium veins on top ledges.
 	float myc = smoothstep(0.62, 0.9, noise3(v_world_pos * 1.7 + 3.0)) * up * m_fungal;
 	vec3 extra_emit = vec3(0.35, 0.22, 0.6) * myc * (0.10 + 0.08 * sin(TIME * 1.4 + v_world_pos.x));
+	// Illuminated patches of lichen spill over the edge toward the camera.
+	float turf = smoothstep(0.03, 0.52, v_world_normal.y + 0.48 * (grain - 0.5));
+	vec3 tip = mix(vec3(0.12, 0.56, 0.31), vec3(0.08, 0.49, 0.58), m_grotto);
+	tip = mix(tip, vec3(0.59, 0.25, 0.69), m_fungal);
+	tip = mix(tip, vec3(0.80, 0.53, 0.20), m_spire);
+	tip = mix(tip, vec3(0.24, 0.20, 0.61), m_abyss);
+	extra_emit += tip * turf * (0.025 + 0.22 * moss_tuft * moss_patch);
+	// Branching seams run across connected rock faces, broken by inclusions.
+	float fault = abs(noise3(v_world_pos * vec3(0.42, 0.52, 0.34) + 0.42 * n1) - 0.5);
+	float vein = 1.0 - smoothstep(0.002, 0.014 + fwidth(fault), fault);
+	float fleck = smoothstep(0.59, 0.81, grain * 0.35 + chip * 0.65);
+	extra_emit += tip * vein * fleck * (0.14 + 0.065 * sin(TIME * 0.87 + v_world_pos.x));
 
 	// Spire quartz / mica micro-sparkles (view dependent).
 	float spark_h = hash3(vec3(floor(v_world_pos.xy * 16.0), 1.0));

@@ -50,6 +50,18 @@ func _build() -> void:
 
 	var mx := maxf(maxf(relic_color.r, maxf(relic_color.g, relic_color.b)), 0.01)
 	var norm_col := Color(relic_color.r / mx, relic_color.g / mx, relic_color.b / mx)
+	var seal := MeshInstance3D.new()
+	var disk := QuadMesh.new()
+	disk.size = Vector2(8.2, 8.2)
+	var etching := ShaderMaterial.new()
+	etching.shader = preload("res://shaders/spring_seal.gdshader")
+	etching.set_shader_parameter("tint", norm_col)
+	etching.set_shader_parameter("petals", {"elastic": 6.0, "ceiling": 9.0, "assimilate": 12.0}.get(ability_id, 8.0))
+	seal.mesh = disk
+	seal.position = Vector3(0, 2.1, -1.9)
+	seal.material_override = etching
+	seal.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(seal)
 
 	var glow_mat := StandardMaterial3D.new()
 	glow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED

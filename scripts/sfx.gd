@@ -16,6 +16,8 @@ func _ready() -> void:
 	# Pool of 12 SFX players so overlapping jumps, chimes, and splashes never cut each other off.
 	for i in 12:
 		var p := AudioStreamPlayer.new()
+		# The spring's call also plays over paused story pages.
+		p.process_mode = Node.PROCESS_MODE_ALWAYS
 		p.bus = "Master"
 		add_child(p)
 		_players.append(p)

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-Hant"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>幽光洞窟 · 分層檢視</title>
+<style>
+body{margin:0;background:#07131d;color:#d7f3f1;font:16px system-ui,sans-serif}main{width:min(94%,1150px);margin:3vh auto}h1{font-size:23px;letter-spacing:.18em}nav,footer{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:16px 0}
+button{cursor:pointer;border:1px solid #385764;color:inherit;background:#142633;padding:.6em 1em;border-radius:20px;font:inherit}button[aria-pressed=true]{background:#9fe8d4;color:#102c33}
+canvas{display:block;width:100%;aspect-ratio:16/9;background:repeating-conic-gradient(#213642 0 25%,#1b2d38 0 50%) 0/28px 28px;touch-action:none;border-radius:12px}input{accent-color:#8edcbf}input[type=range]{flex:1;min-width:120px}small{color:#8fb1be}
+</style>
+<main><h1>幽光洞窟 · 分層檢視</h1>
+<nav><button>幽光入口</button><button>沉沒水窟</button><button>菌絲深谷</button><button>水晶尖塔</button></nav>
+<canvas width="1672" height="940"></canvas>
+<footer><label><input type="checkbox" checked>遠景</label><label><input type="checkbox" checked>中景</label><label><input type="checkbox" checked>前景</label>
+<input type="range" aria-label="水平視差" min="-100" max="100" value="0"><button id="reset">置中</button></footer>
+<small>在畫面上左右移動或拖曳滑桿，查看各層的相對位移。取消勾選圖層可檢查透明邊緣。</small>
+</main>
+<script>
+const canvas=document.querySelector("canvas"),ctx=canvas.getContext("2d"),tabs=[...document.querySelectorAll("nav button")],checks=[...document.querySelectorAll("input")],slide=checks[3]
+let scene=0
+const layers=['far.png','mid_clean.png','near.png'].map(src=>{const img=new Image();img.onload=draw;img.src=src;return img})
+function draw(){
+ ctx.clearRect(0,0,canvas.width,canvas.height)
+ tabs.forEach((t,i)=>t.setAttribute("aria-pressed",scene===i))
+ layers.forEach((im,i)=>{
+ if(!im.naturalWidth||!checks[i].checked)return
+ const x=scene%2*836+34+Number(slide.value)*[.025,.12,.30][i], y=Math.floor(scene/2)*470+19
+ ctx.drawImage(im,x,y,768,432,0,0,1672,940)
+ })
+}
+tabs.forEach((b,i)=>b.onclick=()=>{scene=i;draw()})
+checks.forEach(c=>c.oninput=draw)
+canvas.onpointermove=e=>{slide.value=200*e.offsetX/canvas.clientWidth-100;draw()}
+document.getElementById('reset').onclick=()=>{slide.value=0;draw()}
+draw()
+</script></html>
