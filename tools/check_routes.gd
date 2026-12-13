@@ -30,6 +30,9 @@ func run() -> void:
 	var ramps := 0
 	var goals := 0
 	var start := world._guide.cell_at(Vector2(player._center().x,player._center().y)) as Vector2i
+	assert(world._guide.grid.is_point_solid(Vector2i(31,51)))
+	assert(world._guide.grid.is_point_solid(Vector2i(105,52)))
+	world._guide.update_locks(true,true)
 	for r in cave._h:
 		for c in cave._w:
 			if cave.ch(c,r) in ["o","B","1","2","3","H","t"]:
@@ -102,13 +105,16 @@ func run() -> void:
 		var hit := player.move_and_collide(Vector3.RIGHT * 3.0,true)
 		if not hit or hit.get_collider() != gate:
 			errors.append("no gate collision " + gate.name)
+		player.has_assimilate = true
+		player.has_hard = true
 		player.form = Player.Form.HARD
 		var id: String = gate.gate_id
+		var sluice: bool = gate.kind == "return"
 		Input.action_press("attack")
 		await physics_frame
 		Input.action_release("attack")
 		await physics_frame
-		if gate.kind == "return":
+		if sluice:
 			if world._broken_gates.has(id):
 				errors.append("attack opened sluice " + id)
 			for shrine in get_nodes_in_group("relic_shrine"):

@@ -1,0 +1,268 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/cave_backdrop.gd" id="2_backdrop"]
+[ext_resource type="PackedScene" path="res://scenes/player.tscn" id="7_player"]
+[ext_resource type="Shader" path="res://shaders/vignette.gdshader" id="8_vig"]
+[ext_resource type="Shader" path="res://shaders/soft_mote.gdshader" id="9_mote"]
+[ext_resource type="Script" path="res://scripts/world_map.gd" id="19_map"]
+[ext_resource type="Script" path="res://scripts/cave_level.gd" id="20_cave"]
+
+[sub_resource type="Environment" id="Env_3d"]
+background_mode = 1
+background_color = Color(0.045, 0.08, 0.12, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.24, 0.38, 0.5, 1)
+ambient_light_energy = 0.64
+tonemap_mode = 3
+tonemap_exposure = 1.06
+ssao_enabled = true
+ssao_radius = 1.15
+ssao_intensity = 1.55
+ssao_light_affect = 0.22
+glow_enabled = true
+glow_levels/1 = 1.0
+glow_levels/2 = 1.0
+glow_levels/3 = 0.85
+glow_levels/4 = 0.55
+glow_levels/5 = 0.25
+glow_normalized = true
+glow_intensity = 0.38
+glow_strength = 0.88
+glow_bloom = 0.04
+glow_blend_mode = 0
+glow_hdr_threshold = 1.12
+fog_enabled = true
+fog_mode = 1
+fog_light_color = Color(0.115, 0.215, 0.305, 1)
+fog_light_energy = 1.48
+fog_density = 0.85
+fog_depth_curve = 1.25
+fog_depth_begin = 26.0
+fog_depth_end = 58.0
+adjustment_enabled = true
+adjustment_contrast = 1.06
+adjustment_saturation = 1.09
+
+[sub_resource type="CameraAttributesPractical" id="Cam_attr"]
+dof_blur_far_enabled = true
+dof_blur_far_distance = 39.0
+dof_blur_far_transition = 32.0
+dof_blur_near_enabled = true
+dof_blur_near_distance = 14.5
+dof_blur_near_transition = 4.0
+dof_blur_amount = 0.055
+
+[sub_resource type="ShaderMaterial" id="Mat_vig"]
+shader = ExtResource("8_vig")
+
+[sub_resource type="QuadMesh" id="Mesh_spore"]
+size = Vector2(0.24, 0.24)
+
+[sub_resource type="ShaderMaterial" id="Mat_spore"]
+shader = ExtResource("9_mote")
+shader_parameter/tint = Color(0.62, 1.32, 1.52, 0.82)
+shader_parameter/core_sharpness = 5.2
+shader_parameter/halo_strength = 0.72
+
+[sub_resource type="Gradient" id="Gradient_life"]
+offsets = PackedFloat32Array(0, 0.2, 0.8, 1)
+colors = PackedColorArray(1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0)
+
+[node name="Main" type="Node3D"]
+process_mode = 3
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Env_3d")
+camera_attributes = SubResource("Cam_attr")
+
+[node name="KeyLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.95, -0.18, 0.26, 0.0, 0.82, 0.57, -0.31, -0.54, 0.78, 0, 40, 20)
+light_color = Color(0.62, 0.84, 0.98, 1)
+light_energy = 0.82
+shadow_enabled = true
+shadow_opacity = 0.68
+shadow_blur = 2.2
+directional_shadow_max_distance = 52.0
+
+[node name="FillLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.92, 0.22, -0.32, -0.18, 0.96, 0.2, 0.34, -0.13, 0.93, 0, -10, 18)
+light_color = Color(0.28, 0.56, 0.68, 1)
+light_energy = 0.34
+shadow_enabled = false
+
+[node name="Backdrop" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -124, -36, 0)
+script = ExtResource("2_backdrop")
+level_width = 256.0
+level_height = 136.0
+
+[node name="Level" type="Node3D" parent="."]
+process_mode = 1
+
+[node name="Terrain" type="Node3D" parent="Level"]
+script = ExtResource("20_cave")
+
+[node name="Props" type="Node3D" parent="Level"]
+
+[node name="Player" parent="Level" instance=ExtResource("7_player")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 14.0, 12.6, 0)
+kill_y = -64.0
+
+[node name="Spores" type="CPUParticles3D" parent="Level"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 14, 14, -1.5)
+material_override = SubResource("Mat_spore")
+amount = 150
+lifetime = 12.0
+preprocess = 12.0
+local_coords = false
+mesh = SubResource("Mesh_spore")
+emission_shape = 3
+emission_box_extents = Vector3(28, 18, 8)
+direction = Vector3(0.3, 1, 0)
+spread = 60.0
+gravity = Vector3(0, 0.12, 0)
+initial_velocity_min = 0.15
+initial_velocity_max = 0.55
+scale_amount_min = 0.4
+scale_amount_max = 1.35
+color = Color(0.7, 1.4, 1.6, 0.85)
+color_ramp = SubResource("Gradient_life")
+
+[node name="UI" type="CanvasLayer" parent="."]
+layer = 10
+
+[node name="Vignette" type="ColorRect" parent="UI"]
+material = SubResource("Mat_vig")
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="AreaTitle" type="Label" parent="UI"]
+anchors_preset = 10
+anchor_right = 1.0
+offset_top = 178.0
+offset_bottom = 242.0
+grow_horizontal = 2
+theme_override_colors/font_color = Color(0.86, 0.96, 1, 1)
+theme_override_colors/font_shadow_color = Color(0.08, 0.35, 0.48, 0.78)
+theme_override_constants/shadow_outline_size = 14
+theme_override_font_sizes/font_size = 42
+text = "幽 光 洞 窟"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="OrbCounter" type="Label" parent="UI"]
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -196.0
+offset_top = 20.0
+offset_right = -22.0
+offset_bottom = 56.0
+grow_horizontal = 0
+pivot_offset = Vector2(87, 18)
+theme_override_colors/font_color = Color(0.80, 0.98, 1, 0.98)
+theme_override_colors/font_shadow_color = Color(0.06, 0.32, 0.42, 0.85)
+theme_override_constants/shadow_outline_size = 8
+theme_override_font_sizes/font_size = 21
+text = "✦  0 / 36"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="MapHint" type="Label" parent="UI"]
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -196.0
+offset_top = 56.0
+offset_right = -22.0
+offset_bottom = 79.0
+grow_horizontal = 0
+theme_override_colors/font_color = Color(0.68, 0.86, 0.95, 0.78)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.75)
+theme_override_font_sizes/font_size = 13
+text = "Tab 探索地圖"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="RelicBanner" type="Label" parent="UI"]
+anchors_preset = 10
+anchor_right = 1.0
+offset_top = 185.0
+offset_bottom = 340.0
+grow_horizontal = 2
+theme_override_colors/font_color = Color(0.88, 0.97, 1, 1)
+theme_override_colors/font_shadow_color = Color(0.18, 0.58, 0.72, 0.8)
+theme_override_constants/shadow_outline_size = 14
+theme_override_font_sizes/font_size = 28
+text = ""
+horizontal_alignment = 1
+
+[node name="WorldMap" type="Control" parent="UI"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("19_map")
+
+[node name="PauseOverlay" type="ColorRect" parent="UI"]
+visible = false
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0.01, 0.02, 0.04, 0.65)
+
+[node name="PauseText" type="Label" parent="UI/PauseOverlay"]
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -280.0
+offset_top = -100.0
+offset_right = 280.0
+offset_bottom = 100.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_colors/font_color = Color(0.85, 0.95, 1, 1)
+theme_override_colors/font_shadow_color = Color(0.15, 0.5, 0.65, 0.6)
+theme_override_constants/shadow_outline_size = 10
+theme_override_font_sizes/font_size = 22
+text = "—  暫 停  —
+
+Esc 繼續探索    F2 重玩序章
+V 顯示牆壁與平台邊界
+R 回到癒光靈泉    Shift+R 清除存檔重玩
+M 切換靜音    Q 離開遊戲"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="Hint" type="Label" parent="UI"]
+anchors_preset = 12
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_top = -64.0
+offset_bottom = -30.0
+grow_horizontal = 2
+grow_vertical = 0
+theme_override_colors/font_color = Color(0.75, 0.85, 0.95, 0.9)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.8)
+theme_override_font_sizes/font_size = 18
+text = "方向鍵 爬行　空白鍵 放開/蓄力　1 2 3 或 Q 換型態　Shift/右鍵 觸手　W/↑ 靈泉存檔　Tab 地圖內按 G 換目標　V 邊界　F1 提示"
+horizontal_alignment = 1
+
+[node name="Fade" type="ColorRect" parent="UI"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0, 0, 0, 1)

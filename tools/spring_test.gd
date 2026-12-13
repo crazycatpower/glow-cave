@@ -25,10 +25,23 @@ func press(world: Node, key: Key) -> void:
 
 
 func run() -> void:
+	var old := ConfigFile.new()
+	for id in ["ceiling", "elastic", "assimilate"]:
+		old.set_value("abilities",id,true)
+	assert(old.save(path) == OK)
 	var world := await start_world()
 	assert(paused and world._page != null)
 	press(world, KEY_ENTER)
 	assert(not paused and world._intro_seen)
+	for id in world.ABILITIES:
+		assert(not world.player.has_ability(id))
+	world.player.set_form(Player.Form.HARD)
+	world.player.set_form(Player.Form.ELASTIC)
+	assert(world.player.form == Player.Form.NORMAL and world.player.tentacle_range == 6.0)
+	press(world, KEY_I)
+	assert(paused and world._page.growth and world._page.learned.count(false) == 4)
+	press(world, KEY_I)
+	assert(not paused)
 	press(world, KEY_TAB)
 	assert(paused and world.map_overlay.visible)
 	var targets := {}
@@ -71,8 +84,12 @@ func run() -> void:
 		world.player.global_position = shrine.global_position
 		shrine._process(0.016)
 		assert(shrine._claimed)
+		assert(world.player.tentacle_range == 6.0 + world._friends.size() * 1.5)
+		for id in world.FIREFLIES:
+			assert(world.player.has_ability(id) == world._friends.has(id))
 	assert(world._friends.size() == 3)
-	assert(world._guide.gates.is_empty() and world._broken_gates.size() == 3)
+	assert(world.player.tentacle_range == 10.5 and world.player.has_ceiling and world.player.has_elastic and world.player.has_assimilate)
+	assert(world._guide.gates.size() == 2 and world._broken_gates.size() == 3)
 	heart._trigger_resonance()
 	assert(world._reunited and world.map_overlay.light_points.size() == 36)
 	assert(world._guide.selected == "orbs" and not world._guide.route.is_empty())
@@ -82,6 +99,11 @@ func run() -> void:
 	for orb in get_nodes_in_group("collectible_orb"):
 		orb.collected.emit()
 		count += 1
+		assert(world.player.has_hard == (count >= 6))
+		if count == 6:
+			world.player.set_form(Player.Form.HARD)
+			assert(world.player.is_hard())
+			world.player.set_form(Player.Form.NORMAL)
 		assert(world.player.max_hp == 4 + floori(count / 12.0))
 	assert(world.map_overlay.light_points.is_empty())
 	assert(world._mapped_zones.size() == world._area_counts.size())
@@ -95,7 +117,9 @@ func run() -> void:
 	assert(world._page == null and world._reunited and world._friends.size() == 3)
 	assert(world.player.hp == 7 and world._ending_seen == "true")
 	assert(world._springs.size() == 2)
-	assert(world._guide.gates.is_empty() and get_nodes_in_group("shortcut_gate").is_empty())
+	assert(world._guide.gates.size() == 2 and get_nodes_in_group("shortcut_gate").size() == 2)
+	for id in world.ABILITIES:
+		assert(world.player.has_ability(id))
 	assert(world._charted.size() == 3)
 	assert(world.map_overlay.map_title.contains("群星重燃"))
 	for shrine in get_nodes_in_group("relic_shrine"):

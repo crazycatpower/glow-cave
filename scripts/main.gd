@@ -26,6 +26,17 @@ const FIREFLIES := {
 	"ceiling": ["阿藤", "「我一直倒掛在這裡，怕你抬頭找不到我。」", Color("ca9aff")],
 	"assimilate": ["燈芯", "「最後一點火，我留著等你回來。」", Color("ffdb85")],
 }
+const HARD_COST := 6
+const GIFTS := {
+	"elastic": "彈性　按 2 切換，按住空白鍵蓄力，鬆開彈射",
+	"ceiling": "倒掛　沿牆爬上天花板，黏力不再耗盡",
+	"assimilate": "同化　貼近紫色薄膜按 J 吸收",
+	"hard": "硬化　按 3 化為石球，貼近晶牆按 J 擊碎",
+}
+var gauge := Line2D.new()
+const TalentPanel := preload("res://scripts/talent_panel.gd")
+var talents := preload("res://scripts/talent_tree.gd").new()
+var _tree_panel: TalentPanel
 var _page: SpringPage
 var _friends: Dictionary[String, Node3D] = {}
 var _orb_positions: Dictionary = {}
@@ -90,6 +101,12 @@ func _ready() -> void:
 func _init_world() -> void:
 	_load_world_save()
 	_guide.setup($Level/Terrain)
+	player.growing = true
+	player.locked_form.connect(func(id: String) -> void: _show_banner(_need(id), 2.0))
+	_sync_growth()
+	gauge.width = 4
+	gauge.antialiased = true
+	$UI.add_child(gauge)
 	_edges.hide()
 	$UI.add_child(_edges)
 	$UI.move_child(_edges, 1)
@@ -125,7 +142,7 @@ func _init_world() -> void:
 	map_overlay.benches = bench_list
 	map_overlay.lit_springs = _springs
 
-	# The slime already knows its forms. Each shrine shelters one lost firefly.
+	# Each rescued firefly restores one ability.
 	for sh in get_tree().get_nodes_in_group("relic_shrine"):
 		if _friends.has(sh.ability_id):
 			_spawn_friend(sh.ability_id)
@@ -198,7 +215,7 @@ func _init_world() -> void:
 			"地脈斷裂的那一夜，牠們飛出去點燈，再也沒回來。",
 			"今晚，泉眼流出了最後一滴水。",
 			"那滴水是你。你還記得牠們回家的路。",
-		], "西渡水，北攀塔，東越花傘。帶大家回泉眼下方的地脈之心。Tab 查看地圖。")
+		], "西渡水，北攀塔，東越花傘。帶大家回泉眼下方的地脈之心。Tab 地圖，I 成長，T 天賦。")
 	var tw := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_STOP)
 	tw.tween_property(fade, "modulate:a", 0.0, 1.3)
 	tw.parallel().tween_property(area_title, "modulate:a", 1.0, 1.6).set_delay(0.5)
@@ -210,11 +227,13 @@ func _init_world() -> void:
 
 
 func _process(delta: float) -> void:
-	var overlay_open := _page != null or (map_overlay != null and map_overlay.visible) or (pause_overlay != null and pause_overlay.visible)
+	var overlay_open := _tree_panel != null or _page != null or (map_overlay != null and map_overlay.visible) or (pause_overlay != null and pause_overlay.visible)
 	if orb_label:
 		orb_label.visible = not overlay_open
 	if map_hint:
 		map_hint.visible = not overlay_open
+	_gauge()
+	gauge.visible = gauge.visible and not overlay_open
 	_passage_hint.visible = not overlay_open
 	_edges.visible = _show_edges and not overlay_open
 	if _flourish:
@@ -271,13 +290,42 @@ func _chart_trail() -> void:
 		return
 
 
+func _input(event: InputEvent) -> void:
+	if _tree_panel:
+		get_viewport().set_input_as_handled()
+		_tree_panel.handle(event)
+
+
+func _open_talents() -> void:
+	_tree_panel = TalentPanel.new()
+	_tree_panel.tree = talents
+	_tree_panel.player = player
+	_tree_panel.lights = _collected_orbs.size()
+	_tree_panel.elastic = player.has_elastic
+	_tree_panel.hard = player.has_hard
+	_tree_panel.changed.connect(func() -> void:
+		talents.apply(player, _friends.size())
+		_apply_light_bonus(false, true)
+		_refresh_quest()
+		_save_world_state()
+		_play_call()
+	)
+	_tree_panel.closed.connect(func() -> void:
+		_tree_panel.queue_free()
+		_tree_panel = null
+		get_tree().paused = false
+	)
+	$UI.add_child(_tree_panel)
+	get_tree().paused = true
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if map_overlay.visible and map_overlay.select_spring(event):
 		_travel()
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if _page:
-			if event.physical_keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_ESCAPE]:
+			if (_page.growth and event.physical_keycode == KEY_I) or event.physical_keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_ESCAPE]:
 				_page.queue_free()
 				_page = null
 				get_tree().paused = false
@@ -286,6 +334,16 @@ func _unhandled_input(event: InputEvent) -> void:
 					_save_world_state()
 			return
 		match event.physical_keycode:
+			KEY_T:
+				if not get_tree().paused and not player._dead and not player._warping:
+					_open_talents()
+			KEY_I:
+				if not get_tree().paused:
+					_show_growth()
+			KEY_F2:
+				get_tree().paused = false
+				get_tree().set_meta("replay_village", true)
+				get_tree().change_scene_to_file("res://scenes/village.tscn")
 			KEY_V:
 				if not get_tree().paused:
 					_show_edges = not _show_edges
@@ -361,8 +419,8 @@ func _show_banner(text: String, duration := 3.6) -> void:
 	_banner_tween.tween_property(banner_label, "modulate:a", 0.0, 0.9)
 
 
-const ABILITIES := ["elastic", "ceiling", "assimilate"]
-const ABILITY_NAMES := {"elastic": "彈性", "ceiling": "倒掛", "assimilate": "同化"}
+const ABILITIES := ["elastic", "ceiling", "assimilate", "hard"]
+const ABILITY_NAMES := {"elastic": "彈性", "ceiling": "倒掛", "assimilate": "同化", "hard": "硬化"}
 
 
 func _show_page(heading: String, lines: Array[String], prompt: String) -> void:
@@ -407,13 +465,62 @@ func _spawn_friend(id: String) -> void:
 	_friends[id] = anchor
 
 
-func _apply_light_bonus(announce := false) -> void:
-	var bonus := floori(_collected_orbs.size() / 12.0)
-	if player.max_hp < _base_hp + bonus:
-		player.max_hp = _base_hp + bonus
-		player.heal(player.max_hp)
+func _gauge() -> void:
+	gauge.visible = player.wall_grip < 0.998
+	if not gauge.visible:
+		return
+	gauge.position = player.camera.unproject_position(player._center()) + Vector2(0,-43)
+	var arc := PackedVector2Array()
+	for i in 32:
+		var angle := lerpf(-2.6,-0.54,i/31.0*maxf(0.06,player.wall_grip))
+		arc.append(Vector2.from_angle(angle)*30)
+	gauge.points = arc
+	gauge.default_color = Color("ff9356").lerp(Color("81ffe3"),smoothstep(0.05,0.48,player.wall_grip))
+
+func _need(id: String) -> String:
+	match id:
+		"elastic": return "西邊老碼頭下潛，找回小浪"
+		"ceiling": return "東邊花傘　找回阿藤"
+		"assimilate": return "北方鐘台　找回燈芯"
+	return "收集靈光  %d / %d" % [_collected_orbs.size(), HARD_COST]
+
+
+func _sync_growth() -> void:
+	# Old saves wrote every ability as true. Only milestones prove ownership.
+	player.has_elastic = _friends.has("elastic")
+	player.has_ceiling = _friends.has("ceiling")
+	player.has_assimilate = _friends.has("assimilate")
+	player.has_hard = _collected_orbs.size() >= HARD_COST
+	talents.apply(player, _friends.size())
+	if player.has_ceiling:
+		player.wall_grip = 1.0
+	_guide.update_locks(player.has_elastic or player.has_hard, player.has_assimilate)
+	player.abilities_changed.emit()
+
+
+func _show_growth() -> void:
+	var rows: Array[String] = []
+	for id: String in ABILITIES:
+		rows.append(GIFTS[id] if player.has_ability(id) else ABILITY_NAMES[id] + "　" + _need(id))
+	var count := _collected_orbs.size()
+	var life := "靈光已集滿" if count >= _orbs_total else "再集 %d 道靈光，生命上限 +1" % (12 - count % 12)
+	var grip := "永久黏附" if player.has_ceiling else "黏力耗盡前停下可恢復"
+	_show_page("泉螢同行  %d / 3" % _friends.size(), rows,
+		"生命上限 %d　·　%s　·　黏性觸手 %.1f 米　·　%s" % [player.max_hp, life, player.tentacle_range, grip])
+	_page.growth = true
+	for id: String in ABILITIES:
+		_page.learned.append(player.has_ability(id))
+
+
+func _apply_light_bonus(announce := false, respec := false) -> void:
+	var limit := _base_hp + floori(_collected_orbs.size() / 12.0) + talents.rank(2)
+	if player.max_hp != limit:
+		player.max_hp = limit
+		# Changing builds must never provide an unlimited source of healing.
+		player.hp = mini(player.hp, limit) if respec else limit
+		player.hp_changed.emit(player.hp, limit)
 		if announce:
-			_show_banner("泉水湧回體內  ·  生命上限 +1，生命已補滿", 2.8)
+			_show_banner("泉水湧回體內  ·  生命上限 +1，生命已補滿\n天賦點 +1　按 T 選擇天賦", 2.8)
 
 
 func _refresh_quest() -> void:
@@ -440,9 +547,9 @@ func _refresh_quest() -> void:
 		_area_counts[zone_id] = count + Vector2i(int(_collected_orbs.has(key)), 1)
 		if _collected_orbs.has(key):
 			continue
-		var revealed := _reunited
+		var revealed := _reunited or talents.owned.has("stars")
 		for tablet in map_overlay.tablets:
-			if tablet.read and point.distance_to(tablet.pos) <= 44.0:
+			if tablet.read and point.distance_to(tablet.pos) <= (72.0 if talents.owned.has("sense") else 44.0):
 				revealed = true
 				break
 		if revealed:
@@ -472,11 +579,22 @@ func _update_guide() -> void:
 	var pos := Vector2(center.x, center.y)
 	_guide.update(pos)
 	if _guide.caption != "":
-		map_hint.text = "Tab  ·  %s  %s" % [_guide.caption, _guide.direction(pos)]
+		map_hint.text = "Tab  ·  %s  %s     I  成長" % [_guide.caption, _guide.direction(pos)]
+	else:
+		map_hint.text = "Tab  地圖     I  成長"
+	map_hint.text += "     T  天賦  %d" % talents.points()
 	_passage_hint.text = ""
 	for gate in get_tree().get_nodes_in_group("shortcut_gate"):
 		if gate.closest_point(center).distance_to(center) > 4.5:
 			continue
+		if gate.kind == "absorb":
+			_passage_hint.text = GIFTS.assimilate if player.has_assimilate else "薄膜需要同化　" + _need("assimilate")
+			return
+		if gate.kind == "impact":
+			_passage_hint.text = "晶牆　彈射撞碎，或硬化後按 J"
+			if not player.has_hard and not player.has_elastic:
+				_passage_hint.text = "晶牆　找回小浪，或" + _need("hard")
+			return
 		if gate.kind == "return":
 			_passage_hint.text = "回流閘　找到%s後會自動開啟" % FIREFLIES[gate.keeper][0]
 			return
@@ -501,7 +619,7 @@ func _update_guide() -> void:
 
 func _refresh_form_hud() -> void:
 	if _form_hud:
-		_form_hud.set_state(player.form, player.has_elastic)
+		_form_hud.set_state(player.form, player.has_elastic, player.has_hard)
 
 
 func _update_ability_hud() -> void:
@@ -535,7 +653,17 @@ func _refresh_map_tablets() -> void:
 
 
 func _on_orb_collected(orb_name: String) -> void:
+	if _collected_orbs.has(orb_name):
+		return
 	_collected_orbs[orb_name] = true
+	if talents.owned.has("mend"):
+		player.heal(1)
+	if _collected_orbs.size() % 3 == 0:
+		talents.earned += 1
+		_show_banner("天賦點 +1　按 T 選擇天賦", 2.5)
+	if not player.has_hard and _collected_orbs.size() >= HARD_COST:
+		_sync_growth()
+		_show_banner(GIFTS.hard + "\n天賦點 +1　按 T 選擇天賦", 4.0)
 	_apply_light_bonus(true)
 	_refresh_quest()
 	if has_node("/root/SFX"):
@@ -582,6 +710,7 @@ func _travel() -> void:
 
 func _on_relic_unlocked(id: String, _title: String, _subtitle: String) -> void:
 	_spawn_friend(id)
+	_sync_growth()
 	for gate in get_tree().get_nodes_in_group("shortcut_gate"):
 		if gate.keeper == id:
 			_broken_gates[gate.gate_id] = true
@@ -591,8 +720,8 @@ func _on_relic_unlocked(id: String, _title: String, _subtitle: String) -> void:
 	_refresh_map_shrines()
 	_refresh_quest()
 	_save_world_state()
-	var next := "一起去地脈之心吧" if _friends.size() == 3 else "同行的泉螢  %d / 3" % _friends.size()
-	_show_banner("%s  ·  %s\n\n%s" % [FIREFLIES[id][0], next, FIREFLIES[id][1] + "\n" + RETURN_NOTES[id]], 4.2)
+	var next := FIREFLIES[id][1] as String
+	_show_banner("%s  ·  %s\n%s" % [FIREFLIES[id][0], next, GIFTS[id] + "　·　觸手 +1.5 米\n" + RETURN_NOTES[id]], 5.0)
 
 
 func _on_gate_broken(gate_id: String) -> void:
@@ -676,8 +805,7 @@ func _on_hazard_warp() -> void:
 func _save_world_state() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("player", "bench_pos", player._bench_pos)
-	for id: String in ABILITIES:
-		cfg.set_value("abilities", id, player.has_ability(id))
+	cfg.set_value("world", "talents", talents.owned)
 	cfg.set_value("world", "orbs", _collected_orbs.keys())
 	cfg.set_value("world", "gates", _broken_gates.keys())
 	cfg.set_value("world", "lore", _read_lore.keys())
@@ -701,12 +829,10 @@ func _load_world_save() -> void:
 	player.global_position = bpos
 	player._bench_pos = bpos
 	player._safe_pos = bpos
-	for id: String in ABILITIES:
-		if bool(cfg.get_value("abilities", id, false)):
-			player.unlock_ability(id)
 	_collected_orbs.clear()
 	for n in cfg.get_value("world", "orbs", []):
 		_collected_orbs[String(n)] = true
+	talents.restore(_collected_orbs.size(), cfg.get_value("world", "talents", []))
 	_broken_gates.clear()
 	for g in cfg.get_value("world", "gates", []):
 		_broken_gates[String(g)] = true

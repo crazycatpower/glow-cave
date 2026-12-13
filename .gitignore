@@ -6,6 +6,3 @@
 *.mp4
 # Python cache
 __pycache__/
-# Separate sub-projects
-rts_project/
-格子戰鬥/

@@ -60,6 +60,12 @@ func _start_ambience() -> void:
 
 
 func _generate_all_sounds() -> void:
+	_sounds["well_bell"] = _synth(2.3, func(t: float, dur: float) -> float:
+		var a := TAU * 294.0 * t
+		var hum := sin(a*0.5) * 0.16 + sin(a)*0.37 + sin(a*1.006)*0.12
+		var rim := sin(a*2.71)*0.22 + sin(a*4.14)*0.14 + sin(a*6.24)*0.07
+		return (hum*exp(-t*1.65) + rim*exp(-t*5.2))*minf(t*200,1.0)*minf((dur-t)*7,1.0)
+	)
 	# 1. Squishy slime jump (upward sine chirp + soft bubble pop).
 	_sounds["jump"] = _synth(0.16, func(t: float, dur: float) -> float:
 		var u := t / dur

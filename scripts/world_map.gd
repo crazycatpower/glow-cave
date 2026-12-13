@@ -295,7 +295,7 @@ func _draw() -> void:
 			for cell in cells:
 				var world := cave.cell_center(cell.x,cell.y)
 				if _is_world_visited(world.x,world.y) or guide.route.has(Vector2(world.x,world.y)):
-					var color: Color = {53:Color("63ebff"),71:Color("ffdb85"),75:Color("ca9aff")}.get(cell.x, Color("ffe7a4"))
+					var color: Color = {31:Color("ca9aff"),105:Color("63ebff"),53:Color("63ebff"),71:Color("ffdb85"),75:Color("ca9aff")}.get(cell.x, Color("ffe7a4"))
 					draw_rect(Rect2(_world_to_map(world.x,world.y,map_box)-Vector2(2,3),Vector2(4,6)),color)
 
 	# 3. Biome labels placed cleanly at the centroid of discovered chambers in each biome.

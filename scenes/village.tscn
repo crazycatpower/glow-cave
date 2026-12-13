@@ -1,0 +1,21 @@
+[gd_scene format=3]
+
+[ext_resource type="PackedScene" path="res://scenes/cave_shell.tscn" id="1"]
+[ext_resource type="Script" path="res://scripts/village.gd" id="2"]
+
+[node name="Village" instance=ExtResource("1")]
+script = ExtResource("2")
+
+[node name="Backdrop" parent="." index="3"]
+position = Vector3(-124, 34, 0)
+level_width = 152.0
+level_height = 66.0
+
+[node name="Terrain" parent="Level" index="0"]
+map_path = "res://levels/village.txt"
+
+[node name="Player" parent="Level" index="2"]
+fledgling = true
+has_ceiling = false
+has_elastic = false
+has_assimilate = false

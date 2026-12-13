@@ -137,7 +137,7 @@ func _physics_process(delta: float) -> void:
 		CHARGE:
 			_vx = move_toward(_vx, _dir * 11.5 * (0.9 + 0.1 * fast), 30.0 * delta)
 			var edge := x_max - LEN * 0.5 if _dir > 0.0 else x_min + LEN * 0.5
-			if (_dir > 0.0 and global_position.x >= edge) or (_dir < 0.0 and global_position.x <= edge):
+			if (_dir > 0.0 and global_position.x >= edge - 0.001) or (_dir < 0.0 and global_position.x <= edge + 0.001):
 				global_position.x = edge
 				_slam()
 		SLAM:

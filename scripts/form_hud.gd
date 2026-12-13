@@ -9,6 +9,7 @@ const COLORS := [Color(0.35, 1.0, 0.55), Color(0.55, 1.15, 0.95), Color(0.6, 0.6
 const SPACING := 62.0
 
 var _form := 0
+var _hard_unlocked := true
 var _elastic_unlocked := false
 var _pop: Array[float] = [0.0, 0.0, 0.0]
 var _t := 0.0
@@ -19,11 +20,12 @@ func _ready() -> void:
 	custom_minimum_size = Vector2(SPACING * 3.0, 64.0)
 
 
-func set_state(form_id: int, elastic_unlocked: bool) -> void:
+func set_state(form_id: int, elastic_unlocked: bool, hard_unlocked := true) -> void:
 	if form_id != _form:
 		_pop[form_id] = 1.0
 	_form = form_id
 	_elastic_unlocked = elastic_unlocked
+	_hard_unlocked = hard_unlocked
 	queue_redraw()
 
 
@@ -39,7 +41,7 @@ func _draw() -> void:
 	for i in 3:
 		var c := Vector2(24.0 + i * SPACING, 24.0)
 		var active := i == _form
-		var locked := i == 1 and not _elastic_unlocked
+		var locked := (i == 1 and not _elastic_unlocked) or (i == 2 and not _hard_unlocked)
 		var col: Color = COLORS[i]
 		var a := 1.0 if active else (0.22 if locked else 0.45)
 		var r := (15.0 if active else 11.0) * (1.0 + 0.25 * _pop[i])

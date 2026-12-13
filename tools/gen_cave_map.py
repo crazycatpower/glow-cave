@@ -132,6 +132,10 @@ put("L",(91,27),(115,35),(100,49))
 put("o",(84,32),(88,27),(96,24),(102,27),(109,23),(120,33),(113,44),(111,50),(99,52),(89,43))
 put("f",(106,26))
 
+# Optional caches off the two return channels.
+room(31,49,31,53,"d")
+room(105,50,105,54,"g")
+
 # Keep neighbouring corners from cutting the same seam.
 changed = set()
 for x,y,tile,_ in candidates(grid):

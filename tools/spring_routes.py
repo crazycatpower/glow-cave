@@ -6,7 +6,7 @@ def verify(grid):
     def cells(tile):
         return {(x,y) for y,row in enumerate(grid) for x,ch in enumerate(row) if ch in tile}
 
-    def distances(start, opened=None):
+    def distances(start, opened=None, basic=False):
         todo = deque([start])
         steps = {start:0}
         while todo:
@@ -14,7 +14,7 @@ def verify(grid):
             for q in [(x+1,y),(x-1,y),(x,y+1),(x,y-1)]:
                 a,b = q
                 ch = grid[b][a]
-                if q in steps or ch in "#=/\\^~" or (ch == "R" and a != opened):
+                if (basic and ch in "gd") or q in steps or ch in "#=/\\^~" or (ch == "R" and a != opened):
                     continue
                 steps[q] = steps[p]+1
                 todo.append(q)
@@ -22,6 +22,9 @@ def verify(grid):
 
     start, = cells("P")
     assert len(cells("o")) == 36 and len(cells("t")) == 13
+    basic = distances(start, basic=True)
+    assert cells("BH123") <= basic.keys()
+    assert len(cells("o") & basic.keys()) == 34
     closed = distances(start)
     assert not cells("oBH123t") - closed.keys(), cells("oBH123t") - closed.keys()
     for tile,column in [("1",75),("2",53),("3",71)]:

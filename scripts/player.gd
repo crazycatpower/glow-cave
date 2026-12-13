@@ -28,6 +28,15 @@ signal hp_changed(hp: int, max_hp: int)
 signal hazard_warp
 signal abilities_changed
 signal form_changed(form_id: int)
+signal latch_pulled
+
+@export var fledgling := false
+signal locked_form(id: String)
+var growing := false
+var has_hard := true
+var wall_grip := 1.0
+var _slip_time := 0.0
+var pull_latch: Marker3D
 
 enum Form { NORMAL, ELASTIC, HARD }
 enum Tent { IDLE, EXTEND, ATTACHED, DROOP, RETRACT }
@@ -158,6 +167,9 @@ var _look_timer := 0.0
 var _dead := false
 var hp := 4
 var _warping := false
+var can_float := false
+var water_ward := false
+var mist_guard := false
 var _invuln := 0.0
 var _cam_offset := Vector3(0.0, 1.4, 23.5)
 var _cam_world := Vector3.ZERO
@@ -277,6 +289,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		var nxt := (form + 1) % 3
 		if nxt == Form.ELASTIC and not has_elastic:
 			nxt = Form.HARD
+		if nxt == Form.HARD and not has_hard:
+			nxt = Form.NORMAL
 		set_form(nxt)
 	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_LEFT:
@@ -512,9 +526,12 @@ func _is_elastic() -> bool:
 
 
 func set_form(f: int) -> void:
+	if fledgling:
+		return
 	if f == form or _dead:
 		return
-	if f == Form.ELASTIC and not has_elastic:
+	if (f == Form.ELASTIC and not has_elastic) or (f == Form.HARD and not has_hard):
+		locked_form.emit("elastic" if f == Form.ELASTIC else "hard")
 		visual.squash(1.12)
 		_play_sfx("bump", -9.0, 1.4)
 		return
@@ -551,6 +568,8 @@ func unlock_ability(ability_id: String) -> void:
 			has_elastic = true
 		"assimilate":
 			has_assimilate = true
+		"hard":
+			has_hard = true
 	abilities_changed.emit()
 
 
@@ -559,6 +578,7 @@ func has_ability(ability_id: String) -> bool:
 		"ceiling": return has_ceiling
 		"elastic": return has_elastic
 		"assimilate": return has_assimilate
+		"hard": return has_hard
 	return false
 
 
@@ -585,6 +605,10 @@ func heal(amount: int) -> void:
 
 ## An enemy hit: one heart, a knock back away from the attacker and a moment of
 ## invulnerability. The last heart ends in death and the checkpoint.
+func _ward_time() -> float:
+	return (0.5 if water_ward else 0.0) + ((1.5 if hp == 1 else 0.5) if mist_guard else 0.0)
+
+
 func take_hit(from: Vector3) -> void:
 	if _dead or _warping or _invuln > 0.0:
 		return
@@ -604,7 +628,7 @@ func take_hit(from: Vector3) -> void:
 	away.z = 0.0
 	away = away.normalized() if away.length() > 0.05 else Vector3(-facing, 0.0, 0.0)
 	velocity = Vector3(signf(away.x) * 6.5 if absf(away.x) > 0.1 else away.x * 6.5, 5.5, 0.0)
-	_invuln = 1.4
+	_invuln = 1.4 + _ward_time()
 	_hitstop = 0.09
 	_shake = maxf(_shake, 0.24)
 	visual.squash(0.7)
@@ -694,7 +718,7 @@ func warp_to_safe() -> void:
 	_bench_respawn_at(_safe_pos)
 	hp = keep
 	_warping = false
-	_invuln = 1.0
+	_invuln = 1.0 + _ward_time()
 	set_physics_process(true)
 
 
@@ -725,7 +749,7 @@ func _physics_process(delta: float) -> void:
 	_regrab = maxf(_regrab - delta, 0.0)
 	_launch_t = maxf(_launch_t - delta, 0.0)
 	_anchor_cd = maxf(_anchor_cd - delta, 0.0)
-	var held := Input.is_action_pressed("jump")
+	var held := not fledgling and Input.is_action_pressed("jump")
 	_space_down = held and not _space_held
 	_space_up = _space_held and not held
 	_space_held = held
@@ -902,7 +926,20 @@ func _crawl(delta: float, input: Vector2) -> void:
 		_n = _aim_n
 	var t := _tangent()
 
-	if _handle_space(delta, input):
+	var limited := fledgling or (growing and not has_ceiling)
+	if limited:
+		if nn.y > 0.65 or (not fledgling and wall_grip > 0 and input.is_zero_approx() and not aiming_hold):
+			wall_grip = minf(1.0, wall_grip + delta * 1.5)
+			_slip_time = 0.0
+		else:
+			wall_grip = maxf(0.0, wall_grip - delta / (1.55 if fledgling else 3.6))
+			if wall_grip <= 0.0:
+				_slip_time += delta
+				if _sling_active:
+					_cancel_sling()
+				_charging = false
+
+	if (not limited or wall_grip > 0) and _handle_space(delta, input):
 		return
 	if _sling_active or (_charging and _is_elastic()):
 		# Planted firmly while aiming/charging: never bounce across Chaikin facet seams.
@@ -964,6 +1001,10 @@ func _crawl(delta: float, input: Vector2) -> void:
 		var acc := crawl_accel if want != 0.0 else crawl_decel
 		_tan_v = move_toward(_tan_v, want, acc * delta)
 
+	if limited and wall_grip <= 0.0 and nn.y <= 0.65:
+		# Gravity wins even when the player keeps pushing into the wall.
+		var slide := lerpf(0.45,5.6,smoothstep(0.0,0.85,_slip_time))
+		_tan_v = move_toward(_tan_v,-signf(t.y)*slide,30.0*delta)
 	var dist: float = pr.dist
 	var gap := _body_r() - dist
 	var adhere := 0.0 if (absf(_tan_v) < 0.02 and absf(gap) < 0.018) else clampf(gap * 14.0, -5.0, 5.0)
@@ -1018,8 +1059,11 @@ func _air(delta: float, input: Vector2) -> void:
 	velocity.y -= gravity * delta
 	# Swinging may fall faster than a plain drop; after letting go it eases back to the cap.
 	var fall_cap := 24.0 if _rope_attached() else max_fall_speed
+	var floating := can_float and input.y > 0.5 and not _rope_attached()
+	if floating:
+		fall_cap = 3.5
 	if velocity.y < -fall_cap:
-		velocity.y = move_toward(velocity.y, -fall_cap, 30.0 * delta)
+		velocity.y = move_toward(velocity.y, -fall_cap, (65.0 if floating else 30.0) * delta)
 	if _tent_state == Tent.ATTACHED:
 		_rope_physics(delta, input)
 		if input.x != 0.0:
@@ -1304,6 +1348,8 @@ func _hard_move(delta: float, input: Vector2) -> void:
 # ------------------------------------------------------------------ tentacle rope
 
 func _form_tentacle_range() -> float:
+	if fledgling:
+		return 4.2
 	if form == Form.ELASTIC:
 		return tentacle_range * 1.15
 	if form == Form.HARD:
@@ -1321,6 +1367,10 @@ func _update_tentacle(delta: float) -> void:
 		# No shot limit for now (_tent_shots is still tracked if a limit comes back).
 		# Re-firing while the last one is still drooping or slurping back is allowed.
 		_tent_dir = _assist_aim(_tentacle_aim(), max_range)
+		if is_instance_valid(pull_latch):
+			var reach := pull_latch.global_position - _center()
+			if reach.length() <= max_range and reach.length() > 0.05:
+				_tent_dir = reach.normalized()
 		_tent_len = 0.0
 		_wraps.clear()
 		_wrap_sign.clear()
@@ -1338,12 +1388,20 @@ func _update_tentacle(delta: float) -> void:
 			var q := PhysicsRayQueryParameters3D.create(c + _tent_dir * prev, c + _tent_dir * _tent_len)
 			q.exclude = [get_rid()]
 			var hit := get_world_3d().direct_space_state.intersect_ray(q)
+			if is_instance_valid(pull_latch):
+				var tip := c + _tent_dir * _tent_len if hit.is_empty() else hit.position as Vector3
+				var point := pull_latch.global_position
+				var nearest := Geometry3D.get_closest_point_to_segment(point,q.from,tip)
+				if c.distance_to(point) <= max_range and nearest.distance_to(point) < 0.39:
+					_start_tentacle_droop(point, -_tent_dir)
+					latch_pulled.emit()
+					return
 			if not hit.is_empty():
 				_grip_normal = hit.normal
 				_tent_anchor = (hit.position as Vector3) + _grip_normal * 0.04
 				_tent_anchor.z = 0.0
 				_tent_len = c.distance_to(_tent_anchor)
-				if _tentacle_can_grip(hit.collider):
+				if _tentacle_can_grip(hit.collider) and ((has_ceiling and not fledgling) or _grip_normal.y >= -0.15):
 					_attach_tentacle(hit.collider as Node3D, held)
 				else:
 					_start_tentacle_droop(_tent_anchor, (hit.normal as Vector3) * 2.5)
@@ -1551,6 +1609,8 @@ func _rope_physics(delta: float, input: Vector2) -> void:
 		return
 	var dir := to / d
 	var max_len := _form_tentacle_range() + (2.4 if form == Form.ELASTIC else 1.2)
+	if fledgling:
+		max_len = _form_tentacle_range()
 	var min_free := 0.30 if form == Form.NORMAL else (1.2 if _wraps.is_empty() else 0.6)
 	var old_len := _rope_len
 	match form:

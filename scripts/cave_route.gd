@@ -38,6 +38,15 @@ func setup(level: CaveLevel) -> void:
 					grid.set_point_weight_scale(cell, 4.0)
 
 
+func update_locks(impact: bool, absorb: bool) -> void:
+	for cells in gates.values():
+		for cell: Vector2i in cells:
+			match cave.ch(cell.x, cell.y):
+				"g": grid.set_point_solid(cell, not impact)
+				"d": grid.set_point_solid(cell, not absorb)
+	last = Vector2i(-1,-1)
+
+
 func opened(id: String) -> void:
 	for cell in gates.get(id, []):
 		grid.set_point_solid(cell, false)
