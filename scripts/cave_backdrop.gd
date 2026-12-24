@@ -4,7 +4,7 @@ extends Node3D
 ## Procedural 3D cavern depth environment:
 ## - Sculpted atmospheric back cavern vault wall (biome-reactive aerial perspective)
 ## - Multi-depth fluted rock columns + sweeping subterranean cathedral arches
-## - Distant bioluminescent shelf-fungi, crystal silhouettes, and swaying glow-tendrils
+## - Light buds drifting in the middle distance
 ## - Softly swaying out-of-focus foreground ceiling vines for 2.5D parallax depth
 
 const BACKDROP_SHADER := preload("res://shaders/backdrop_3d.gdshader")
@@ -19,34 +19,84 @@ var _layer_mats: Array[ShaderMaterial] = []
 const Woodland := preload("res://scripts/woodland_layers.gd")
 var _layers: Woodland
 var _weights := Vector4(1, 0, 0, 0)
+var _moods := Vector2.ZERO
+var _biome := Vector4.ZERO
+var _grotto := 0.0
 var _exposure := 1.0
+var _mid: ShaderMaterial
+var _parting: Tween
+
+
+## Which painting a zone looks out on: its weights, its mood and how bright it is.
+static func vista_of(zone: String) -> Array:
+	match zone:
+		"grotto", "ruins", "rail_depths", "conduit":
+			return [Vector4(0, 1, 0, 0), Vector2.ZERO, 1.0]
+		"fungal", "spore_shaft":
+			return [Vector4(0, 0, 1, 0), Vector2.ZERO, 1.0]
+		"abyss", "void_sanctum":
+			return [Vector4.ZERO, Vector2(0, 1), 0.42]
+		"amber_wells":
+			return [Vector4.ZERO, Vector2(1, 0), 1.0]
+		"star_dome", "spire", "frost_tower", "prism":
+			return [Vector4(0, 0, 0, 1), Vector2.ZERO, 1.0]
+	return [Vector4(1, 0, 0, 0), Vector2.ZERO, 1.0]
 
 
 func blend_vista(zone: String, fraction: float, restored: bool) -> void:
-	var target := Vector4(1, 0, 0, 0)
-	var energy := 1.0
-	match zone:
-		"grotto", "ruins", "rail_depths", "conduit":
-			target = Vector4(0, 1, 0, 0)
-		"fungal", "spore_shaft":
-			target = Vector4(0, 0, 1, 0)
-		"abyss", "void_sanctum":
-			target = Vector4(0, 0, 0, 1)
-			energy = 0.48 if restored else 0.15
-		"star_dome", "spire", "frost_tower", "prism", "amber_wells":
-			target = Vector4(0, 0, 0, 1)
+	var view := vista_of(zone)
+	var target: Vector4 = view[0]
+	var mood: Vector2 = view[1]
+	var energy: float = 0.85 if restored and mood.y > 0.0 else view[2]
 	_weights = _weights.lerp(target, fraction)
+	_moods = _moods.lerp(mood, fraction)
 	_exposure = lerpf(_exposure, energy, fraction)
+	var ground: Array = WorldZone.BIOME_MIX.get(zone, [Vector4.ZERO, 0.0])
+	_biome = _biome.lerp(ground[0], fraction)
+	_grotto = lerpf(_grotto, ground[1], fraction)
+	RenderingServer.global_shader_parameter_set("stage_biome", _biome)
+	RenderingServer.global_shader_parameter_set("stage_ground", Vector2(_grotto, 1.0))
 	for mat in _layer_mats:
 		mat.set_shader_parameter("biomes", _weights)
+		mat.set_shader_parameter("moods", _moods)
 		mat.set_shader_parameter("energy", _exposure)
 
 
 func _ready() -> void:
 	add_to_group("cave_backdrop")
 	_rebuild()
+	blend_vista("crossroads", 1.0, false)
 	# Terrain nodes come after the backdrop in the tree; build the framing once they exist.
 	_build_foreground.call_deferred()
+
+
+## The painting is panned over the whole of `room`, so every corner of a stage has its own
+## view of it. Stages that share a painting see it from the other side.
+func frame(room: Rect2, mirrored: bool, span := 0.68) -> void:
+	var half := Vector2(maxf(room.size.x * 0.5 - 12.0, 8.0), maxf(room.size.y * 0.5 - 6.0, 8.0))
+	var middle := room.get_center()
+	_mid.set_shader_parameter("lot", float(int(room.size.x * 3.0 + room.size.y * 7.0) % 97))
+	for mat in _layer_mats:
+		mat.set_shader_parameter("travel", Vector4(middle.x, middle.y, half.x, half.y))
+		mat.set_shader_parameter("span", span)
+		mat.set_shader_parameter("flip", 1.0 if mirrored else 0.0)
+
+
+## What stands in the mist draws back when the giant itself is the picture.
+func part_mist(left: float, time: float) -> void:
+	if _parting:
+		_parting.kill()
+	_parting = create_tween()
+	_parting.tween_property(_mid, "shader_parameter/strength", left, time).set_trans(Tween.TRANS_SINE)
+
+
+## Rock that is seen through shows the painting too, and changes with it.
+func lend(mat: ShaderMaterial) -> void:
+	for key: String in ["vistas", "biomes", "moods", "energy", "travel", "span", "flip"]:
+		var now: Variant = _layer_mats[0].get_shader_parameter(key)
+		if now != null:
+			mat.set_shader_parameter(key, now)
+	_layer_mats.append(mat)
 
 
 func set_biome_atmosphere(fog_col: Color, amb_col: Color) -> void:
@@ -96,9 +146,28 @@ func _rebuild() -> void:
 	back_wall.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(back_wall)
 
+	# What stands in the mist halfway: drawn on one sheet just behind the stage, in front of
+	# the giant and the painting (see the shader for how far away it seems).
+	_mid = ShaderMaterial.new()
+	_mid.shader = preload("res://shaders/mid_ground.gdshader")
+	_mid.render_priority = -8
+	_mid.set_shader_parameter("vistas", VISTAS)
+	_mid.set_shader_parameter("strength", 1.0)
+	_layer_mats.append(_mid)
+	var sheet := QuadMesh.new()
+	sheet.size = Vector2(level_width + 120.0, level_height + 100.0)
+	var mid := MeshInstance3D.new()
+	mid.mesh = sheet
+	mid.material_override = _mid
+	mid.position = Vector3(level_width * 0.5, level_height * 0.5, -6.6)
+	mid.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mid)
+
 	# 2. Mid-depth & far-depth 3D cavern pillars + sweeping vault arches.
 	var pillar_mat_mid := _make_backdrop_mat(Color(0.042, 0.072, 0.112), 0.30, 0.58)
 	var pillar_mat_far := _make_backdrop_mat(Color(0.052, 0.088, 0.135), 0.58, 0.38)
+	pillar_mat_mid.set_shader_parameter("crag", 2.6)
+	pillar_mat_far.set_shader_parameter("crag", 3.4)
 
 	# Soft radial glowing bioluminescent spore specks (no harsh polygon edges!).
 	var glow_dot_mat := ShaderMaterial.new()
@@ -115,23 +184,6 @@ func _rebuild() -> void:
 
 	var dot_quad := QuadMesh.new()
 	dot_quad.size = Vector2(0.42, 0.42)
-
-	# Distant glowing shelf-fungi material for mid-background pillars.
-	var shelf_mat := StandardMaterial3D.new()
-	shelf_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	shelf_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	shelf_mat.albedo_color = Color(0.28, 0.82, 0.88, 0.52)
-
-	var shelf_warm_mat := StandardMaterial3D.new()
-	shelf_warm_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	shelf_warm_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	shelf_warm_mat.albedo_color = Color(0.86, 0.62, 0.96, 0.46)
-
-	var shelf_mesh := CylinderMesh.new()
-	shelf_mesh.top_radius = 0.52
-	shelf_mesh.bottom_radius = 0.18
-	shelf_mesh.height = 0.10
-	shelf_mesh.radial_segments = 10
 
 	var col_mesh := _make_organic_column()
 	var arch_mesh := _make_cavern_arch()
@@ -193,26 +245,6 @@ func _rebuild() -> void:
 				dot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				add_child(dot)
 
-			# Clustered glowing shelf-fungi silhouettes on mid-depth pillars.
-			if layer == 0 and rng.randf() < 0.65:
-				var cluster_y := rng.randf_range(12.0, level_height - 14.0)
-				var side := -1.0 if rng.randf() < 0.5 else 1.0
-				var use_warm := (position.x + x) > 60.0  # violet tint in fungal / spore-shaft regions
-				for s_idx in rng.randi_range(2, 4):
-					var sh := MeshInstance3D.new()
-					sh.mesh = shelf_mesh
-					sh.material_override = shelf_warm_mat if use_warm else shelf_mat
-					var sc := rng.randf_range(0.55, 1.25)
-					sh.scale = Vector3(sc * 1.3, sc * 0.8, sc)
-					sh.position = Vector3(
-						x + side * rad * rng.randf_range(0.55, 0.82),
-						cluster_y + s_idx * 0.42,
-						z + rad * 0.55
-					)
-					sh.rotation = Vector3(0.12, 0.0, -side * 0.18)
-					sh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-					add_child(sh)
-
 		# Organic craggy background stalactites & stalagmites framing upper/lower vaults.
 		for i in maxi(26, int(level_width * 0.12)):
 			var x := rng.randf_range(-10.0, level_width + 10.0)
@@ -228,38 +260,15 @@ func _rebuild() -> void:
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(mi)
 
-	# 2b. Gracefully curving & swaying bioluminescent hanging tendrils in mid-background.
-	var tendril_mat := StandardMaterial3D.new()
-	tendril_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	tendril_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	tendril_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	tendril_mat.albedo_color = Color(0.24, 0.68, 0.74, 0.26)
-	var vine_mesh := _make_curved_tendril()
-	for i in maxi(28, int(level_width * 0.13)):
-		var tx := rng.randf_range(-6.0, level_width + 6.0)
-		var tz := rng.randf_range(-10.8, -5.8)
-		var tlen := rng.randf_range(5.0, 13.0)
-		var top_y := rng.randf_range(16.0, level_height - 5.0)
-		var curve_sign := -1.0 if rng.randf() < 0.5 else 1.0
-		var curve_amp := rng.randf_range(0.35, 0.95) * curve_sign
-		var s := MeshInstance3D.new()
-		s.mesh = vine_mesh
-		s.material_override = tendril_mat
-		s.scale = Vector3(curve_amp, tlen, 1.0)
-		s.position = Vector3(tx, top_y, tz)
-		s.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(s)
-		# Delicate soft-halo glow buds along the curving vine.
-		for k in rng.randi_range(2, 4):
-			var frac := clampf(rng.randf_range(0.22, 0.96), 0.15, 0.98)
-			var cx := sin(frac * PI * 1.15) * 0.55 * curve_amp
-			var bead := MeshInstance3D.new()
-			bead.mesh = dot_quad
-			bead.material_override = warm_dot_mat if rng.randf() < 0.25 else glow_dot_mat
-			bead.position = Vector3(tx + cx, top_y - tlen * frac, tz)
-			bead.scale = Vector3.ONE * rng.randf_range(0.38, 0.85)
-			bead.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			add_child(bead)
+	# Light buds drifting in the middle distance.
+	for i in maxi(28, int(level_width * 0.13)) * 3:
+		var bead := MeshInstance3D.new()
+		bead.mesh = dot_quad
+		bead.material_override = warm_dot_mat if rng.randf() < 0.25 else glow_dot_mat
+		bead.position = Vector3(rng.randf_range(-6.0, level_width + 6.0), rng.randf_range(4.0, level_height - 5.0), rng.randf_range(-10.8, -5.8))
+		bead.scale = Vector3.ONE * rng.randf_range(0.38, 0.85)
+		bead.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(bead)
 
 
 ## Builds a unit-height organic fluted hourglass stalactite-stalagmite column mesh.
@@ -268,8 +277,8 @@ func _make_organic_column() -> ArrayMesh:
 	cyl.top_radius = 1.0
 	cyl.bottom_radius = 1.0
 	cyl.height = 1.0
-	cyl.radial_segments = 14
-	cyl.rings = 16
+	cyl.radial_segments = 20
+	cyl.rings = 56
 	var arr := cyl.get_mesh_arrays()
 	var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 	for i in verts.size():
@@ -295,8 +304,8 @@ func _make_organic_column() -> ArrayMesh:
 func _make_cavern_arch() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var segs := 14
-	var sides := 8
+	var segs := 40
+	var sides := 14
 	for i in segs:
 		var u0 := float(i) / float(segs)
 		var u1 := float(i + 1) / float(segs)
@@ -356,31 +365,9 @@ func _make_craggy_stalactite() -> ArrayMesh:
 	return st.commit()
 
 
-## Gracefully curving unit-length hanging tendril ribbon (extends from y = 0 down to y = -1).
-func _make_curved_tendril() -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var segs := 10
-	for i in segs:
-		var t0 := float(i) / float(segs)
-		var t1 := float(i + 1) / float(segs)
-		var x0 := sin(t0 * PI * 1.15) * 0.55
-		var x1 := sin(t1 * PI * 1.15) * 0.55
-		var w0 := lerpf(0.030, 0.006, t0)
-		var w1 := lerpf(0.030, 0.006, t1)
-		st.set_normal(Vector3(0, 0, 1))
-		st.add_vertex(Vector3(x0 - w0, -t0, 0.0))
-		st.add_vertex(Vector3(x0 + w0, -t0, 0.0))
-		st.add_vertex(Vector3(x1 + w1, -t1, 0.0))
-		st.add_vertex(Vector3(x0 - w0, -t0, 0.0))
-		st.add_vertex(Vector3(x1 + w1, -t1, 0.0))
-		st.add_vertex(Vector3(x1 - w1, -t1, 0.0))
-	return st.commit()
-
-
 func _build_foreground() -> void:
 	var cave := get_node_or_null("../Level/Terrain") as CaveLevel
-	if not cave:
+	if not cave or Engine.is_editor_hint():  # the map is only read when the game runs
 		return
 	_layers = Woodland.new()
 	_layers.top_level = true

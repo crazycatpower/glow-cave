@@ -15,7 +15,7 @@ const MOTE_SHADER := preload("res://shaders/soft_mote.gdshader")
 @export var is_checkpoint := true
 
 var _light: OmniLight3D
-var _glass_mat: StandardMaterial3D
+var _skin: ShaderMaterial
 var _sac: MeshInstance3D
 var _halo: MeshInstance3D
 var _pollen: Array[MeshInstance3D] = []
@@ -67,8 +67,8 @@ func _process(delta: float) -> void:
 func _activate_checkpoint(player: Node3D, lamp_pos: Vector3) -> void:
 	_activated = true
 	_flare = 1.0
-	if _glass_mat:
-		_glass_mat.emission_energy_multiplier = 2.2
+	if _skin:
+		_skin.set_shader_parameter("glow", 1.25)
 	if player.has_method("set_checkpoint"):
 		player.set_checkpoint(player.global_position)
 	if has_node("/root/SFX"):
@@ -83,27 +83,15 @@ func _rebuild() -> void:
 		c.queue_free()
 	_pollen.clear()
 
-	var vine_mat := StandardMaterial3D.new()
-	vine_mat.albedo_color = Color(0.08, 0.15, 0.13)
-	vine_mat.roughness = 0.85
-	vine_mat.rim_enabled = true
-	vine_mat.rim = 0.45
-
-	var sac_mat := StandardMaterial3D.new()
-	sac_mat.albedo_color = Color(light_color.r * 0.85, light_color.g * 0.65, light_color.b * 0.45, 0.74)
-	sac_mat.emission_enabled = true
-	sac_mat.emission = light_color
-	sac_mat.emission_energy_multiplier = 0.85
-	sac_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	sac_mat.roughness = 0.16
-	sac_mat.rim_enabled = true
-	sac_mat.rim = 0.75
-	sac_mat.rim_tint = 0.8
-	_glass_mat = sac_mat
-
-	var seed_mat := StandardMaterial3D.new()
-	seed_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	seed_mat.albedo_color = Color(1.38, 1.12, 0.65)
+	var vine_mat := Sculpt.lit(Color(0.05, 0.11, 0.10), 0.1, 0.4, 0.3)
+	_skin = ShaderMaterial.new()
+	_skin.shader = preload("res://shaders/lit_skin.gdshader")
+	_skin.set_shader_parameter("dusk", Vector3(0.20, 0.085, 0.075))
+	_skin.set_shader_parameter("ember", Vector3(light_color.r, light_color.g * 0.78, light_color.b * 0.72))
+	_skin.set_shader_parameter("light_y", -0.16)
+	_skin.set_shader_parameter("reach", 0.46)
+	_skin.set_shader_parameter("ribs", 5.0)
+	_skin.set_shader_parameter("glow", 0.95)
 
 	var base_y := -chain_length
 
@@ -163,7 +151,7 @@ func _rebuild() -> void:
 	# 3. Soft radial warm amber halo behind the sac.
 	var hmat := ShaderMaterial.new()
 	hmat.shader = MOTE_SHADER
-	hmat.set_shader_parameter("tint", Color(light_color.r * 1.25, light_color.g * 1.15, light_color.b * 0.95, 0.52))
+	hmat.set_shader_parameter("tint", Color(light_color.r * 1.25, light_color.g * 1.15, light_color.b * 0.95, 0.30))
 	hmat.set_shader_parameter("core_sharpness", 2.8)
 	hmat.set_shader_parameter("halo_strength", 0.90)
 	var hquad := QuadMesh.new()
@@ -175,26 +163,14 @@ func _rebuild() -> void:
 	_halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_halo)
 
-	# 4. Translucent teardrop glow-sac + bright inner seed core.
+	# 4. The fruit: a ribbed skin, lit from inside.
 	var sac := MeshInstance3D.new()
 	sac.mesh = _make_teardrop_sac()
-	sac.material_override = sac_mat
+	sac.material_override = _skin
 	sac.position = Vector3(0.0, base_y - 0.48, 0.0)
 	sac.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(sac)
 	_sac = sac
-
-	var inner_seed := MeshInstance3D.new()
-	var s_sph := SphereMesh.new()
-	s_sph.radius = 0.13
-	s_sph.height = 0.32
-	s_sph.radial_segments = 10
-	s_sph.rings = 6
-	inner_seed.mesh = s_sph
-	inner_seed.material_override = seed_mat
-	inner_seed.position = Vector3(0.0, -0.04, 0.0)
-	inner_seed.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	sac.add_child(inner_seed)
 
 	# 5. Three tiny warm pollen motes orbiting gently around the fruit.
 	var pquad := QuadMesh.new()

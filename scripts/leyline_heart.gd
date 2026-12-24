@@ -10,7 +10,6 @@ extends Node3D
 
 signal resonated
 
-const ROCK_MAT := preload("res://materials/rock_material.tres")
 const MOTE_SHADER := preload("res://shaders/soft_mote.gdshader")
 
 var _heart: MeshInstance3D
@@ -19,12 +18,15 @@ var _ring_b: MeshInstance3D
 var _ring_c: MeshInstance3D
 var _halo: MeshInstance3D
 var _light: OmniLight3D
-var _canvas: CanvasLayer
-var _prompt: Label
+var _prompt: KeySign
 var _t := 0.0
 var _flare := 0.0
 var _cooldown := 0.0
 var _awakened := false
+## Dim until set_awakened_visual (the last stage).
+var asleep := false
+## Whether the slime can make it resonate.
+var answers := true
 
 
 func _ready() -> void:
@@ -34,7 +36,10 @@ func _ready() -> void:
 
 func set_awakened_visual(full_true_ending: bool) -> void:
 	_awakened = true
+	asleep = false
 	_cooldown = 2.5
+	if is_inside_tree() and not Engine.is_editor_hint():
+		LightWave.send(self, global_position + Vector3(0.0, 2.6, 0.0), 1.4, 46.0, 4.5)
 	_flare = 1.6 if full_true_ending else 1.0
 	if _light:
 		_light.light_color = Color(0.95, 0.98, 0.78) if full_true_ending else Color(0.55, 0.96, 1.0)
@@ -45,26 +50,17 @@ func _build() -> void:
 		c.queue_free()
 
 	# 1. Ancient cradling stone ribs curving up around the suspended Leyline Heart (z < -0.9, no collision).
+	var bark := Sculpt.bark({"moss": 0.6})
 	for side in [-1.0, 1.0]:
 		var rib := MeshInstance3D.new()
 		rib.mesh = _make_cradle_rib(side)
-		rib.material_override = ROCK_MAT
+		rib.material_override = bark
 		rib.position = Vector3(0.0, 0.1, -1.15)
 		rib.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(rib)
 
 	# 2. Radiant multi-faceted Leyline Heart prism + inner starlight core.
-	var heart_mat := StandardMaterial3D.new()
-	heart_mat.albedo_color = Color(0.16, 0.58, 0.68, 0.88)
-	heart_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	heart_mat.emission_enabled = true
-	heart_mat.emission = Color(0.45, 1.25, 1.38)
-	heart_mat.emission_energy_multiplier = 1.15
-	heart_mat.roughness = 0.05
-	heart_mat.metallic = 0.25
-	heart_mat.rim_enabled = true
-	heart_mat.rim = 0.9
-
+	var heart_mat := Sculpt.facet(Color(0.40, 1.25, 1.35), 0.72, -0.72)
 	_heart = MeshInstance3D.new()
 	_heart.mesh = _make_heart_crystal()
 	_heart.material_override = heart_mat
@@ -72,6 +68,7 @@ func _build() -> void:
 	_heart.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_heart)
 
+	Sculpt.halo(_heart, Vector3.ZERO, 1.5, Color(0.40, 0.95, 0.95, 0.20))
 	# 3. Three interlocking celestial astrolabe rings (cyan, emerald, warm gold).
 	var cols := [
 		Color(0.48, 1.28, 1.45),
@@ -81,14 +78,9 @@ func _build() -> void:
 	var radii := [1.18, 0.92, 0.68]
 	var rings_out: Array[MeshInstance3D] = []
 	for i in 3:
-		var rmat := StandardMaterial3D.new()
-		rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		rmat.albedo_color = cols[i]
-		var tor := TorusMesh.new()
-		tor.inner_radius = radii[i] - 0.035
-		tor.outer_radius = radii[i] + 0.035
-		tor.rings = 32
-		tor.ring_segments = 8
+		var c: Color = cols[i]
+		var rmat := Sculpt.lit(c * 0.26, 0.40, 0.45, 0.35)
+		var tor := Sculpt.wreath(radii[i], 0.024, i + 3)
 		var rm := MeshInstance3D.new()
 		rm.mesh = tor
 		rm.material_override = rmat
@@ -103,7 +95,7 @@ func _build() -> void:
 	# 4. Grand soft radial starlight halo + rising leyline stardust particles.
 	var hmat := ShaderMaterial.new()
 	hmat.shader = MOTE_SHADER
-	hmat.set_shader_parameter("tint", Color(0.52, 1.28, 1.35, 0.68))
+	hmat.set_shader_parameter("tint", Color(0.32, 0.80, 0.90, 0.20))
 	hmat.set_shader_parameter("core_sharpness", 2.4)
 	hmat.set_shader_parameter("halo_strength", 0.95)
 	var hquad := QuadMesh.new()
@@ -152,49 +144,25 @@ func _build() -> void:
 	add_child(_light)
 
 	if not Engine.is_editor_hint():
-		_canvas = CanvasLayer.new()
-		_canvas.layer = 8
-		add_child(_canvas)
-		_prompt = Label.new()
-		_prompt.text = "按 W / ↑ 與「地脈之心」共鳴"
-		_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_prompt.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
-		_prompt.size = Vector2(360.0, 48.0)
-		_prompt.add_theme_font_size_override("font_size", 19)
-		_prompt.add_theme_color_override("font_color", Color(0.92, 0.99, 1.0, 1.0))
-		_prompt.add_theme_color_override("font_outline_color", Color(0.02, 0.08, 0.14, 0.92))
-		_prompt.add_theme_constant_override("outline_size", 7)
-		_prompt.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_prompt.modulate.a = 0.0
-		_prompt.visible = false
-		_canvas.add_child(_prompt)
+		_prompt = KeySign.new()
+		_prompt.tokens = ["up"]
+		_prompt.position = Vector3(0.0, 4.1, 0.0)
+		add_child(_prompt)
 
 
+## An old root that rose beside the heart and bent over it, curled up at its end.
 func _make_cradle_rib(side: float) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var segs := 14
-	var sides := 7
-	for i in segs:
-		var t0 := float(i) / float(segs)
-		var t1 := float(i + 1) / float(segs)
-		var c0 := Vector3(side * (1.55 + 0.55 * sin(t0 * PI) - 0.95 * t0 * t0), t0 * 4.1, 0.0)
-		var c1 := Vector3(side * (1.55 + 0.55 * sin(t1 * PI) - 0.95 * t1 * t1), t1 * 4.1, 0.0)
-		var tang := (c1 - c0).normalized()
-		var nrm := Vector3(-tang.y, tang.x, 0.0).normalized()
-		var r0 := lerpf(0.38, 0.08, pow(t0, 0.85))
-		var r1 := lerpf(0.38, 0.08, pow(t1, 0.85))
-		for k in sides:
-			var a0 := TAU * float(k) / float(sides)
-			var a1 := TAU * float(k + 1) / float(sides)
-			var v00 := c0 + nrm * (cos(a0) * r0) + Vector3.BACK * (sin(a0) * r0 * 0.8)
-			var v01 := c0 + nrm * (cos(a1) * r0) + Vector3.BACK * (sin(a1) * r0 * 0.8)
-			var v10 := c1 + nrm * (cos(a0) * r1) + Vector3.BACK * (sin(a0) * r1 * 0.8)
-			var v11 := c1 + nrm * (cos(a1) * r1) + Vector3.BACK * (sin(a1) * r1 * 0.8)
-			st.add_vertex(v00); st.add_vertex(v10); st.add_vertex(v11)
-			st.add_vertex(v00); st.add_vertex(v11); st.add_vertex(v01)
-	st.generate_normals()
-	return st.commit()
+	var pts: Array[Vector3] = [Vector3(side * 2.1, -0.5, 0.0)]
+	for i in 8:
+		var t := i / 7.4
+		pts.append(Vector3(side * (1.55 + 0.55 * sin(t * PI) - 0.95 * t * t), t * 4.1, 0.10 * sin(i * 1.7)))
+	var tip := pts[-1]
+	for k in 7:
+		var a := (0.30 + k * 0.85) * side
+		tip += Vector3(sin(a) * -0.05, cos(a), 0.0).normalized() * (0.32 - k * 0.034)
+		pts.append(tip)
+	var radii: Array[float] = [0.44, 0.36, 0.30, 0.25, 0.19, 0.13, 0.07, 0.03]
+	return Sculpt.tube(pts, radii, 21 if side > 0.0 else 22, 10, 0.13)
 
 
 func _make_heart_crystal() -> ArrayMesh:
@@ -243,32 +211,20 @@ func _process(delta: float) -> void:
 		_ring_c.rotation = Vector3(_t * 1.35, 0.35, -_t * 0.85)
 	if _halo:
 		_halo.position.y = 2.55 + bob
-		_halo.scale = Vector3.ONE * (0.96 + 0.08 * sin(_t * 2.6) + _flare * 0.45)
+		_halo.scale = Vector3.ONE * (0.96 + 0.08 * sin(_t * 2.6) + _flare * 0.45) * (0.45 if asleep else 1.0)
 	if _light:
-		var base_e := 4.8 if _awakened else 3.8
-		_light.light_energy = (base_e + _flare * 5.0) * (0.92 + 0.08 * sin(_t * 3.4))
+		var base_e := 3.2 if _awakened else 2.4
+		_light.light_energy = (base_e + _flare * 5.0) * (0.92 + 0.08 * sin(_t * 3.4)) * (0.2 if asleep else 1.0)
 
 	var player := get_tree().get_first_node_in_group("player") as CharacterBody3D
 	var near := false
-	if player:
+	if player and answers:
 		near = global_position.distance_to(player.global_position) < 2.8
 		if near and _cooldown <= 0.0 and Input.is_action_just_pressed("move_up"):
 			_trigger_resonance()
 
 	if _prompt:
-		var map_node := get_tree().root.find_child("WorldMap", true, false) as Control
-		var map_open := map_node != null and map_node.visible
-		var target_a := 0.96 if (near and _cooldown <= 0.0 and not map_open and not get_tree().paused) else 0.0
-		var next_a := lerpf(_prompt.modulate.a, target_a, 1.0 - exp(-10.0 * delta))
-		_prompt.modulate.a = next_a
-		var cam := get_viewport().get_camera_3d()
-		var anchor := global_position + Vector3(0.0, 4.1, 0.0)
-		if cam and next_a > 0.02 and not cam.is_position_behind(anchor):
-			var sp := cam.unproject_position(anchor)
-			_prompt.position = sp - Vector2(_prompt.size.x * 0.5, _prompt.size.y)
-			_prompt.visible = true
-		else:
-			_prompt.visible = false
+		_prompt.shown = near and _cooldown <= 0.0
 
 
 func _trigger_resonance() -> void:

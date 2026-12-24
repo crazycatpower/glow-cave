@@ -35,8 +35,7 @@ var _reeds: Array[Transform3D] = []
 var _reed_glow: Array[float] = []
 var _ivy: Array[Transform3D] = []
 var _ivy_glow: Array[float] = []
-var _pads: Array[Transform3D] = []
-var _pad_flowers: Array[Transform3D] = []
+var _ivy_stems: Array[Transform3D] = []
 var _twigs: Array[Transform3D] = []
 var _embers: Array[Transform3D] = []
 var _lichen := {}  # Color -> Array[Transform3D]
@@ -110,14 +109,6 @@ func _water_cell(c: int, r: int, p: Vector3, zid: String) -> void:
 			depth += 1
 		_reed_clump(Vector3(p.x + _rng.randf_range(-0.7, 0.7), _floor_y(r), _rng.randf_range(-2.2, 2.2)),
 			minf(2.4, depth * CaveLevel.CELL - 0.5))
-	if _lv.ch(c, r - 1) != "~" and _rng.randf() < 0.5:
-		var top := CaveLevel.Y_TOP - r * CaveLevel.CELL - 0.3 + 0.03
-		for i in _rng.randi_range(1, 2):
-			var s := _rng.randf_range(0.22, 0.42)
-			var pos := Vector3(p.x + _rng.randf_range(-0.8, 0.8), top, _back_or_front(0.5, 1.0, 2.2))
-			_pads.append(Transform3D(Basis().rotated(Vector3.UP, _rng.randf_range(0.0, TAU)).scaled(Vector3(s, 1.0, s)), pos))
-			if _rng.randf() < 0.25:
-				_pad_flowers.append(Transform3D(Basis().scaled(Vector3.ONE * _rng.randf_range(0.06, 0.1)), pos + Vector3(0.0, 0.07, 0.0)))
 
 
 func _amber_cell(c: int, r: int, p: Vector3) -> void:
@@ -222,6 +213,7 @@ func _reed_clump(root: Vector3, max_h: float) -> void:
 func _ivy_column(x: float, top: float) -> void:
 	var z := _rng.randf_range(-2.5, -1.2)
 	var n := _rng.randi_range(4, 9)
+	_ivy_stems.append(Transform3D(Basis.from_scale(Vector3(0.5, -(n * 0.21 + 0.2), 1.0)), Vector3(x, top, z)))
 	for i in n:
 		var y := top - 0.1 - i * _rng.randf_range(0.16, 0.26)
 		var s := _rng.randf_range(0.16, 0.3)
@@ -252,23 +244,22 @@ static func _rs(rot: Basis, sc: Vector3) -> Basis:
 func _emit() -> void:
 	_mm(_blade_mesh(0.035, 6, 0.18), GRASS_MAT, _reeds, _reed_glow)
 	_mm(_leaf_mesh(), GRASS_MAT, _ivy, _ivy_glow)
-	_mm(_disc_mesh(1.0, 0.02, 9), _mat(Color(0.06, 0.20, 0.18), Color(0.1, 0.45, 0.35), 0.25), _pads, [])
-	_mm(_ball(), _glow_mat(Color(0.75, 1.3, 1.1)), _pad_flowers, [])
+	_mm(_blade_mesh(0.03, 5, 0.1), CaveLevel.flora_mat(Color(0.04, 0.09, 0.07), 0.1), _ivy_stems, [])
 	_mm(_twig_mesh(), _mat(Color(0.16, 0.10, 0.06), Color(0.5, 0.3, 0.1), 0.0), _twigs, [])
-	_mm(_ball(), _glow_mat(Color(1.6, 0.75, 0.22)), _embers, [])
+	_mm(_ball(), CaveLevel.flora_mat(Color(1.3, 0.55, 0.16), 1.0, 0.1, 0.8), _embers, [])
 	for col in _lichen.keys():
 		var xf: Array[Transform3D] = []
 		xf.assign(_lichen[col])
-		_mm(_disc_mesh(1.0, 0.03, 6), _glow_mat(col, 0.55), xf, [])
+		_mm(_disc_mesh(1.0, 0.03, 14), CaveLevel.flora_mat(Color(col.r, col.g, col.b) * 0.16, 0.3, 0.55, 0.5), xf, [])
 	_mm(_tendril_mesh(), _mat(Color(0.03, 0.04, 0.09), Color(0.25, 0.2, 0.6), 0.0), _tendrils, [])
-	_mm(_ball(), _glow_mat(Color(0.9, 0.45, 1.6)), _eyes, [])
-	_mm(_lotus_mesh(), _glow_mat(Color(0.95, 0.45, 1.35), 0.7, 0.85), _lotus, [])
-	_mm(_ball(), _glow_mat(Color(1.4, 1.0, 1.6)), _lotus_core, [])
+	_mm(_ball(), CaveLevel.flora_mat(Color(0.7, 0.35, 1.2), 1.0, 0.2, 0.8), _eyes, [])
+	_mm(_lotus_mesh(), _shader_mat(preload("res://shaders/lotus.gdshader")), _lotus, [])
+	_mm(_ball(), CaveLevel.flora_mat(Color(1.0, 0.7, 1.2), 1.0, 0.2, 0.8), _lotus_core, [])
 	for pos in _lotus_motes:
 		add_child(_motes(pos, Color(1.0, 0.7, 1.4, 0.9)))
-	_mm(_stem_mesh(), _mat(Color(0.5, 0.55, 0.7), Color(0.45, 0.4, 0.8), 0.15), _shroom_stems, [])
-	_mm(_cap_mesh(), _glow_mat(Color(0.75, 0.35, 1.05), 0.45), _shroom_caps_pink, [])
-	_mm(_cap_mesh(), _glow_mat(Color(0.3, 0.85, 1.0), 0.45), _shroom_caps_cyan, [])
+	_mm(_stem_mesh(), _stalk_mat(), _shroom_stems, [])
+	_mm(_cap_mesh(), _cap_mat(Vector3(0.80, 0.34, 1.05)), _shroom_caps_pink, [])
+	_mm(_cap_mesh(), _cap_mat(Vector3(0.26, 0.66, 1.0)), _shroom_caps_cyan, [])
 
 
 func _mm(mesh: Mesh, mat: Material, xf: Array[Transform3D], glow: Array) -> void:
@@ -290,19 +281,14 @@ func _mm(mesh: Mesh, mat: Material, xf: Array[Transform3D], glow: Array) -> void
 	add_child(mmi)
 
 
-static func _mat(albedo: Color, rim_tint: Color, emission: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = albedo
-	m.roughness = 0.8
-	m.rim_enabled = true
-	m.rim = 0.45
-	m.rim_tint = 0.4
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	if emission > 0.0:
-		m.emission_enabled = true
-		m.emission = rim_tint
-		m.emission_energy_multiplier = emission
+static func _shader_mat(shader: Shader) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = shader
 	return m
+
+
+static func _mat(albedo: Color, rim_tint: Color, emission: float) -> Material:
+	return CaveLevel.flora_mat(albedo.lerp(rim_tint, emission * 0.4), emission, 0.4, 0.35)
 
 
 static func _glow_mat(col: Color, energy := 1.0, alpha := 1.0) -> StandardMaterial3D:
@@ -368,13 +354,15 @@ static func _blade_mesh(width: float, segs: int, arch: float) -> ArrayMesh:
 static func _leaf_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var pts := [Vector3(0, 0, 0), Vector3(0.45, 0.45, 0.05), Vector3(0, 1, 0), Vector3(-0.45, 0.45, 0.05)]
-	var uvs := [Vector2(0.5, 1), Vector2(1, 0.5), Vector2(0.5, 0), Vector2(0, 0.5)]
+	# A folded ivy leaf: broad shoulders, drawn out to a tip.
+	var rim := [Vector3(0, 0, 0), Vector3(0.24, -0.06, 0.04), Vector3(0.46, 0.16, 0.10), Vector3(0.40, 0.42, 0.08),
+		Vector3(0.20, 0.70, 0.04), Vector3(0, 1, 0)]
 	st.set_normal(Vector3.BACK)
-	for tri in [[0, 1, 2], [0, 2, 3]]:
-		for i in tri:
-			st.set_uv(uvs[i])
-			st.add_vertex(pts[i])
+	for side in [-1.0, 1.0]:
+		for i in rim.size() - 2:
+			for v: Vector3 in [rim[0], rim[i + 1], rim[i + 2]]:
+				st.set_uv(Vector2(0.5, 1.0 - clampf(v.y * 0.7 + absf(v.x) * 0.4, 0.0, 1.0)))
+				st.add_vertex(Vector3(v.x * side, v.y, v.z))
 	return st.commit()
 
 
@@ -472,49 +460,48 @@ static func _lotus_mesh() -> ArrayMesh:
 	return st.commit()
 
 
-## Mushroom stem 0.6 tall from the origin (scaled up per instance).
+## Mushroom stem 0.6 tall from the origin (scaled up per instance): swollen foot, a
+## ragged ring under the cap, a slight sway in between.
 static func _stem_mesh() -> ArrayMesh:
-	var cyl := CylinderMesh.new()
-	cyl.top_radius = 0.045
-	cyl.bottom_radius = 0.07
-	cyl.height = 0.6
-	cyl.radial_segments = 10
-	cyl.rings = 3
-	var arr := cyl.get_mesh_arrays()
+	var profile: Array[Vector2] = [Vector2(0.150, -0.01), Vector2(0.142, 0.03), Vector2(0.112, 0.08), Vector2(0.084, 0.15), Vector2(0.070, 0.24),
+		Vector2(0.064, 0.33), Vector2(0.066, 0.405), Vector2(0.118, 0.398), Vector2(0.122, 0.408), Vector2(0.068, 0.440), Vector2(0.074, 0.50),
+		Vector2(0.094, 0.56), Vector2(0.13, 0.61)]
+	var arr := Sculpt.lathe(profile, 22, [] as Array[Color], 0.07, 7).surface_get_arrays(0)
 	var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 	for i in verts.size():
-		var sv := verts[i]
-		sv.y += 0.3
-		verts[i] = sv
+		var v := verts[i]
+		var bow := sin(clampf(v.y / 0.6, 0.0, 1.0) * PI)
+		v.x += bow * 0.05
+		v.z += bow * 0.02
+		verts[i] = v
 	arr[Mesh.ARRAY_VERTEX] = verts
 	var m := ArrayMesh.new()
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	return m
 
 
-## A domed, scalloped mushroom cap about 0.44 wide, centred on the origin.
+static func _cap_mat(tint: Vector3) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = preload("res://shaders/fungus_cap.gdshader")
+	m.set_shader_parameter("tint", tint)
+	return m
+
+
+## A domed mushroom cap about 0.44 wide, centred on the origin: soft folds run out to a
+## wavy brim, the underside goes back up to the stalk.
 static func _cap_mesh() -> ArrayMesh:
-	var sph := SphereMesh.new()
-	sph.radius = 0.22
-	sph.height = 0.26
-	sph.radial_segments = 16
-	sph.rings = 6
-	var arr := sph.get_mesh_arrays()
-	var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-	for i in verts.size():
-		var v := verts[i]
-		if v.y < 0.0:
-			v.y *= 0.25
-		var sc := 1.0 + 0.06 * sin(atan2(v.z, v.x) * 7.0)
-		v.x *= sc
-		v.z *= sc
-		verts[i] = v
-	arr[Mesh.ARRAY_VERTEX] = verts
-	arr[Mesh.ARRAY_NORMAL] = null
-	arr[Mesh.ARRAY_TANGENT] = null
-	var tmp := ArrayMesh.new()
-	tmp.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-	var st := SurfaceTool.new()
-	st.create_from(tmp, 0)
-	st.generate_normals()
-	return st.commit()
+	return Sculpt.sheet(16, 56, func(u: float, v: float) -> Vector3:
+		var a := -v * TAU
+		var over := minf(u / 0.64, 1.0)
+		var r := 0.22 * sin(over * PI * 0.5) if u < 0.64 else lerpf(0.22, 0.02, (u - 0.64) / 0.36)
+		var y := 0.135 - 0.150 * pow(over, 2.3) if u < 0.64 else lerpf(-0.015, 0.012, smoothstep(0.0, 0.6, (u - 0.64) / 0.36))
+		var fold := (sin(a * 5.0) * 0.6 + sin(a * 8.0 + 1.0) * 0.4) * smoothstep(0.35, 1.0, r / 0.22)
+		return Vector3(cos(a) * r * (1.0 + fold * 0.05), y - fold * 0.016 * smoothstep(0.5, 1.0, over), sin(a) * r * (1.0 + fold * 0.05)),
+		func(_u: float, _v: float) -> Color: return Color.BLACK, true)
+
+
+static func _stalk_mat() -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = preload("res://shaders/fungus_stalk.gdshader")
+	m.set_shader_parameter("own_cap", true)
+	return m

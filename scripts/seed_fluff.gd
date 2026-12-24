@@ -42,17 +42,13 @@ func _ready() -> void:
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mat.albedo_color = Color(color.r * 0.55, color.g * 0.55, color.b * 0.55, 0.9)
+	mat.albedo_color = Color(color.r * 0.26, color.g * 0.26, color.b * 0.26, 0.9)
 	var hair := MeshInstance3D.new()
 	hair.mesh = _hairs()
 	hair.material_override = mat
 	hair.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_puff.add_child(hair)
-	var core_mat := StandardMaterial3D.new()
-	core_mat.albedo_color = Color(color.r * 0.4, color.g * 0.4, color.b * 0.4)
-	core_mat.emission_enabled = true
-	core_mat.emission = color
-	core_mat.emission_energy_multiplier = 1.6
+	var core_mat := Sculpt.lit(Color(color.r, color.g, color.b) * 0.5, 0.6, 0.3, 0.6)
 	var core := MeshInstance3D.new()
 	var s := SphereMesh.new()
 	s.radius = 0.045
@@ -183,16 +179,15 @@ static func _hairs() -> ArrayMesh:
 		st.add_vertex(side * w)
 		st.add_vertex(-side * w)
 		st.add_vertex(tip)
-		# Tip: a tiny cross of quads.
+		# Tip: a little parachute of fine hairs, spread outward.
 		var up := dir.cross(side).normalized()
-		for ax in [side, up]:
-			var q: Vector3 = ax * 0.028
-			var r2: Vector3 = dir.cross(ax).normalized() * 0.028
-			st.add_vertex(tip - q - r2)
-			st.add_vertex(tip + q - r2)
-			st.add_vertex(tip + q + r2)
-			st.add_vertex(tip - q - r2)
-			st.add_vertex(tip + q + r2)
-			st.add_vertex(tip - q + r2)
+		for k in 9:
+			var b := TAU * (k + rng.randf_range(-0.3, 0.3)) / 9.0
+			var out := (side * cos(b) + up * sin(b))
+			var end := tip + out * rng.randf_range(0.052, 0.078) + dir * rng.randf_range(0.012, 0.040)
+			var thin := dir.cross(out).normalized() * 0.0045
+			st.add_vertex(tip - thin)
+			st.add_vertex(tip + thin)
+			st.add_vertex(end)
 	_hair_mesh = st.commit()
 	return _hair_mesh

@@ -117,14 +117,8 @@ func _drop(v: Vector3) -> void:
 			color, 8, Vector2(1.0, 3.0), Vector3.UP, 120.0, -8.0, Vector2(0.25, 0.5), 0.5, true)
 
 
-func _emissive(col: Color, energy: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(col.r * 0.3, col.g * 0.3, col.b * 0.3)
-	m.emission_enabled = true
-	m.emission = col
-	m.emission_energy_multiplier = energy
-	m.roughness = 0.5
-	return m
+func _emissive(col: Color, energy: float) -> ShaderMaterial:
+	return Sculpt.lit(Color(col.r, col.g, col.b) * 0.55, energy * 0.55, 0.22, 0.6)
 
 
 func _mesh(mesh: Mesh, mat: Material, pos: Vector3) -> MeshInstance3D:

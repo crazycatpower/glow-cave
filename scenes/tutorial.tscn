@@ -152,7 +152,7 @@ theme_override_colors/font_color = Color(0.86, 0.96, 1, 1)
 theme_override_colors/font_shadow_color = Color(0.08, 0.35, 0.48, 0.78)
 theme_override_constants/shadow_outline_size = 14
 theme_override_font_sizes/font_size = 36
-text = "幽 光 洞 窟  ·  教 學 關 卡"
+text = ""
 horizontal_alignment = 1
 vertical_alignment = 1
 
@@ -200,7 +200,7 @@ theme_override_colors/font_color = Color(0.84, 0.94, 1.0, 0.96)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.85)
 theme_override_constants/shadow_outline_size = 6
 theme_override_font_sizes/font_size = 18
-text = "方向鍵 爬行   Shift/右鍵 觸手   1黏性 2彈性 3硬化   J 同化"
+text = ""
 horizontal_alignment = 1
 
 [node name="Fade" type="ColorRect" parent="UI"]

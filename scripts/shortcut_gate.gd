@@ -3,12 +3,13 @@ class_name ShortcutGate
 extends StaticBody3D
 ## Barrier that blocks a shortcut until it is opened, then stays open (saved in world state).
 ## kind "impact": crystal wall that shatters when the slime slams into it with a fast
-##   elastic launch. kind "absorb": a dark living membrane the slime dissolves by
+##   elastic launch. kind "absorb": a hanging of shadow silk the slime dissolves by
 ##   assimilating it (attack key next to it, needs 同化).
 
 signal broken(gate_id: String)
 
-const MEMBRANE_SHADER := preload("res://shaders/shadow_membrane.gdshader")
+const DRAPE_SHADER := preload("res://shaders/shadow_drape.gdshader")
+const GATE_SHADER := preload("res://shaders/crystal_gate.gdshader")
 const MOTE_SHADER := preload("res://shaders/soft_mote.gdshader")
 
 @export var gate_id := "gate_grotto"
@@ -20,7 +21,9 @@ var keeper := ""
 var _broken := false
 var _mat: Material
 var _t := 0.0
+var _near := 0.0
 var _sig: Array = []
+var _drapes: Array[ShaderMaterial] = []
 
 
 func _ready() -> void:
@@ -31,6 +34,18 @@ func _ready() -> void:
 func set_broken_silent() -> void:
 	_broken = true
 	queue_free()
+
+
+## The way back opens: the slabs grind up into the roof.
+func raise() -> void:
+	if _broken:
+		return
+	_broken = true
+	if has_node("/root/SFX"):
+		get_node("/root/SFX").play("crumble_warn", -2.0, 0.55)
+	var tw := create_tween()
+	tw.tween_property(self, "position:y", position.y + size.y * 0.98, 1.3).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+	tw.tween_callback(queue_free)
 
 
 func _rebuild() -> void:
@@ -51,102 +66,94 @@ func _rebuild() -> void:
 		_build_membrane()
 		return
 
-	var mat := FX.crystal_material(gate_color, 0.28)
+	_build_crystals()
+
+
+## Two clusters of crystal, one grown up from the floor and one
+## down from the roof, locked into each other, with a glowing seam where they meet.
+func _build_crystals() -> void:
+	var mat := ShaderMaterial.new()
+	mat.shader = GATE_SHADER
+	mat.set_shader_parameter("tint", Vector3(gate_color.r, gate_color.g, gate_color.b) * 0.85)
+	mat.set_shader_parameter("lean", 0.62)
+	mat.set_shader_parameter("flush", 1.0)
+	mat.set_shader_parameter("weak", Vector2(global_position.y, size.y * 0.5))
+	_look_through.call_deferred()
+	var seam_mat := Sculpt.facet(gate_color * 1.1, 0.6, -0.2)
+	seam_mat.set_shader_parameter("inner", 1.0)
+	seam_mat.set_shader_parameter("flush", 1.0)
+	_mat = mat
 	var rng := RandomNumberGenerator.new()
 	rng.seed = gate_id.hash()
-	# Columns packed across the gate's depth, two rows deep, tallest in the middle.
-	var cols := maxi(3, int(size.z / 0.75))
-	for row in 2:
-		for i in cols:
-			var t := (float(i) + 0.5) / float(cols)
-			var rad := rng.randf_range(0.34, 0.5) * minf(size.x, 1.6) * 0.6
-			var hgt := size.y * rng.randf_range(0.97, 1.04)
+	for side: float in [1.0, -1.0]:  # up from the floor, down from the roof
+		for i in 9:
+			var hgt := size.y * (rng.randf_range(0.34, 0.60) if i % 3 else rng.randf_range(0.62, 0.76))
 			var m := MeshInstance3D.new()
-			m.mesh = FX.crystal_prism(rad, hgt)
+			m.mesh = FX.crystal_prism(rng.randf_range(0.26, 0.46), hgt)
 			m.material_override = mat
-			m.position = Vector3((float(row) - 0.5) * size.x * 0.45, -size.y * 0.5 - 0.1,
-				lerpf(-size.z * 0.5, size.z * 0.5, t) + rng.randf_range(-0.15, 0.15))
-			m.rotation = Vector3(rng.randf_range(-0.12, 0.12), rng.randf_range(0.0, TAU), rng.randf_range(-0.1, 0.1))
+			m.position = Vector3(rng.randf_range(-0.42, 0.42) * size.x, -side * (size.y * 0.5 + 0.1), lerpf(-0.42, 0.42, i / 8.0) * size.z)
+			m.rotation = Vector3(0.0 if side > 0.0 else PI, rng.randf_range(0.0, TAU), rng.randf_range(-0.13, 0.13))
 			add_child(m)
-	_mat = mat
+	for i in 7 if size.y < 6.5 else 0:
+		var shard := MeshInstance3D.new()
+		shard.mesh = FX.crystal_prism(rng.randf_range(0.07, 0.13), rng.randf_range(0.5, 1.1))
+		shard.material_override = seam_mat
+		shard.position = Vector3(rng.randf_range(-0.4, 0.4) * size.x, rng.randf_range(-0.16, 0.16) * size.y, size.z * 0.44)
+		shard.rotation = Vector3(0.0, rng.randf_range(0.0, TAU), rng.randf_range(-1.3, 1.3))
+		shard.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(shard)
+	var glow := OmniLight3D.new()
+	glow.light_color = Color(0.32, 0.88, 1.0)
+	glow.light_energy = 1.3
+	glow.omni_range = 6.5
+	glow.position = Vector3(0.0, 0.0, 2.6)
+	add_child(glow)
 
-	# Glowing branching fractures on the camera side telegraph "dash-breakable".
-	var crack_mat := StandardMaterial3D.new()
-	crack_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	crack_mat.albedo_color = Color(gate_color.r * 0.95, gate_color.g * 0.95, gate_color.b * 0.95)
-	var bar := CapsuleMesh.new()
-	bar.radius = 0.028
-	bar.height = size.x * 0.88
-	for sy in [-1.25, -0.18, 0.95]:
-		var bm := MeshInstance3D.new()
-		bm.mesh = bar
-		bm.material_override = crack_mat
-		bm.position = Vector3(0.0, sy, size.z * 0.42)
-		bm.rotation.z = PI * 0.5 + (0.45 if sy != -0.18 else -0.38)
-		bm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(bm)
-	var glight := OmniLight3D.new()
-	glight.light_color = Color(0.32, 0.88, 1.0)
-	glight.light_energy = 1.1
-	glight.omni_range = 5.5
-	glight.position = Vector3(0.0, 0.0, 0.9)
-	add_child(glight)
+
+## The painting behind shows through, once there is one.
+func _look_through() -> void:
+	var view := get_tree().get_first_node_in_group("cave_backdrop") if is_inside_tree() else null
+	if view and _mat is ShaderMaterial and kind == "impact":
+		view.lend(_mat)
+		(_mat as ShaderMaterial).set_shader_parameter("clear", 0.82)
 
 
 func _build_sluice() -> void:
-	var basalt := StandardMaterial3D.new()
-	basalt.albedo_color = Color("223544")
-	basalt.metallic = 0.32
-	var inlay := StandardMaterial3D.new()
-	inlay.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	inlay.albedo_color = gate_color
-	for i in 6:
-		var stone := MeshInstance3D.new()
-		var height := size.y / 6.0
-		stone.mesh = CrumblePlatform._smooth_beveled_slab(Vector3(size.x,height-0.025,1.1),i)
-		stone.position.y = (i - 2.5)*height
-		stone.material_override = basalt
-		add_child(stone)
-	for i in [-1,1]:
-		var band := MeshInstance3D.new()
-		var bar := BoxMesh.new()
-		bar.size = Vector3(0.055,size.y,0.065)
-		band.mesh = bar
-		band.position = Vector3(i*size.x*0.31,0,0.55)
-		band.material_override = inlay
-		add_child(band)
-	var seal := MeshInstance3D.new()
-	var gem := BoxMesh.new()
-	gem.size = Vector3(0.68,0.68,0.16)
-	seal.mesh = gem
-	seal.rotation.z = PI/4
-	seal.position.z = 0.64
-	seal.material_override = inlay
-	add_child(seal)
+	Sculpt.root_wall(self, Vector3(size.x, size.y, 2.2), gate_id.hash() % 97)
+	Sculpt.part(self, Sculpt.curl(0.36, 0.07), Sculpt.lit(gate_color * 0.62, 0.7, 0.15), Vector3(0, 0, 1.45))
+	Sculpt.halo(self, Vector3(0, 0, 1.4), 2.2, Color(gate_color, 0.22))
 
 
-## A living curtain of dark goo: overlapping lumpy blobs with faint violet veins.
+## Shadow silk hung from the roof and caught on the floor: the stuff of the shadow mother's
+## own veil, gathered in the middle, four hangings one behind the other.
 func _build_membrane() -> void:
-	var mat := ShaderMaterial.new()
-	mat.shader = MEMBRANE_SHADER
-	_mat = mat
+	_drapes.clear()
+	var half := size * 0.5
 	var rng := RandomNumberGenerator.new()
 	rng.seed = gate_id.hash()
-	var blob := SphereMesh.new()
-	blob.radial_segments = 12
-	blob.rings = 8
-	var n := maxi(4, int(size.y / 0.55))
-	for i in n:
-		var t := (float(i) + 0.5) / float(n)
-		for k in 3:
-			var m := MeshInstance3D.new()
-			m.mesh = blob
-			m.material_override = mat
-			var r := rng.randf_range(0.55, 0.85)
-			m.scale = Vector3(r * size.x * 0.8, r * 1.4, r * 1.6)
-			m.position = Vector3(rng.randf_range(-0.2, 0.2), lerpf(-size.y * 0.5, size.y * 0.5, t),
-				(float(k) - 1.0) * size.z * 0.3 + rng.randf_range(-0.3, 0.3))
-			add_child(m)
+	for i in 4:
+		var mat := ShaderMaterial.new()
+		mat.shader = DRAPE_SHADER
+		mat.set_shader_parameter("tall", size.y)
+		mat.set_shader_parameter("layer", float(i) + rng.randf())
+		mat.render_priority = i
+		_drapes.append(mat)
+		var wide := half.x * ([1.45, 1.25, 1.10, 0.80][i] as float)
+		var folds := rng.randf_range(1.3, 2.1)
+		var turn := rng.randf() * TAU
+		var off := rng.randf_range(-0.18, 0.18)
+		var waist := rng.randf_range(0.42, 0.60)
+		var mesh := Sculpt.sheet(56, 36, func(u: float, v: float) -> Vector3:
+			var s := u * 2.0 - 1.0
+			# Gathered at the waist, wide where the rock holds it.
+			var tie := exp(-pow((v - waist) * 2.6, 2.0))
+			var w := wide * (1.0 - 0.52 * tie) * (1.0 + 0.22 * pow(absf(v * 2.0 - 1.0), 5.0))
+			var deep := 0.42 * (1.0 - 0.45 * tie)
+			var a := s * folds * PI + turn + 0.7 * sin(v * 4.0 + turn)
+			return Vector3(off + s * w + 0.16 * cos(a) + 0.12 * sin(v * 7.0 + turn), lerpf(half.y + 0.25, -half.y - 0.15, v), deep * sin(a)),
+			func(u: float, v: float) -> Color: return Color(u, v, 0.0))
+		var m := Sculpt.part(self, mesh, mat, Vector3(0.0, 0.0, lerpf(-1.3, 1.2, i / 3.0)))
+		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	var vlight := OmniLight3D.new()
 	vlight.light_color = Color(0.55, 0.22, 0.95)
@@ -190,14 +197,17 @@ func _process(_delta: float) -> void:
 	if _broken:
 		return
 	_t += _delta
-	if _mat is StandardMaterial3D:
-		(_mat as StandardMaterial3D).emission_energy_multiplier = 0.28 + 0.1 * sin(_t * 2.2)
+	if kind == "impact" and _mat:
+		(_mat as ShaderMaterial).set_shader_parameter("pulse", _t * 2.2)
 	if kind == "absorb":
-		# Slow breathing so it reads as alive.
-		var b := 1.0 + 0.04 * sin(_t * 1.7)
-		for c in get_children():
-			if c is MeshInstance3D:
-				c.position.x = sin(_t * 1.3 + c.position.y) * 0.06 * b
+		# It stirs when the slime comes near.
+		var player := get_tree().get_first_node_in_group("player") as Node3D
+		var near := 0.0
+		if player:
+			near = smoothstep(6.0, 1.6, closest_point(player.global_position).distance_to(player.global_position))
+		_near = lerpf(_near, near, 0.06)
+		for m in _drapes:
+			m.set_shader_parameter("near", _near)
 
 
 func closest_point(point: Vector3) -> Vector3:
@@ -229,7 +239,34 @@ func _shatter() -> void:
 	_broken = true
 	if has_node("/root/SFX"):
 		get_node("/root/SFX").play("crumble_break", -1.0, 0.85)
-	FX.burst_3d(get_parent(), global_position, gate_color, 26,
-		Vector2(3.0, 9.0), Vector3.UP, 160.0, -20.0, Vector2(0.6, 1.4), 0.9, true)
+	if kind == "absorb":
+		_burn_away()
+	else:
+		FX.burst_3d(get_parent(), global_position, gate_color, 26,
+			Vector2(3.0, 9.0), Vector3.UP, 160.0, -20.0, Vector2(0.6, 1.4), 0.9, true)
 	broken.emit(gate_id)
 	queue_free()
+
+
+## The silk burns away from where the slime took hold of it; the lights inside go free.
+func _burn_away() -> void:
+	var left := Node3D.new()
+	get_parent().add_child(left)
+	left.global_position = global_position
+	var player := get_tree().get_first_node_in_group("player") as Node3D
+	var at := closest_point(player.global_position) if player else global_position
+	for c in get_children():
+		if c is MeshInstance3D:
+			c.reparent(left)
+	for m in _drapes:
+		m.set_shader_parameter("touched", Vector2(at.x, at.y))
+	var sheets := _drapes.duplicate()
+	var tw := left.create_tween()
+	tw.tween_method(func(k: float) -> void:
+		for m: ShaderMaterial in sheets:
+			m.set_shader_parameter("gone", k), 0.0, 1.0, 1.5)
+	tw.tween_callback(left.queue_free)
+	for i in 5:
+		FX.burst_3d(get_parent(), Vector3(global_position.x, lerpf(at.y, global_position.y + size.y * (0.45 if i % 2 else -0.45), i / 5.0), 0.4),
+			Color(0.8, 0.6, 1.3), 9, Vector2(0.6, 2.6), Vector3.UP, 160.0, 1.2, Vector2(0.25, 0.7), 1.8, true)
+	LightWave.send(self.get_parent(), at, 0.8, 16.0, 1.6)

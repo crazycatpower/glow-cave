@@ -184,7 +184,7 @@ grow_horizontal = 0
 theme_override_colors/font_color = Color(0.68, 0.86, 0.95, 0.78)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.75)
 theme_override_font_sizes/font_size = 13
-text = "Tab 探索地圖"
+text = ""
 horizontal_alignment = 1
 vertical_alignment = 1
 
@@ -234,12 +234,7 @@ theme_override_colors/font_color = Color(0.85, 0.95, 1, 1)
 theme_override_colors/font_shadow_color = Color(0.15, 0.5, 0.65, 0.6)
 theme_override_constants/shadow_outline_size = 10
 theme_override_font_sizes/font_size = 22
-text = "—  暫 停  —
-
-Esc 繼續探索    F2 重玩序章
-V 顯示牆壁與平台邊界
-R 回到癒光靈泉    Shift+R 清除存檔重玩
-M 切換靜音    Q 離開遊戲"
+text = ""
 horizontal_alignment = 1
 vertical_alignment = 1
 
@@ -255,7 +250,7 @@ grow_vertical = 0
 theme_override_colors/font_color = Color(0.75, 0.85, 0.95, 0.9)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.8)
 theme_override_font_sizes/font_size = 18
-text = "方向鍵 爬行　空白鍵 放開/蓄力　1 2 3 或 Q 換型態　Shift/右鍵 觸手　W/↑ 靈泉存檔　Tab 地圖內按 G 換目標　V 邊界　F1 提示"
+text = ""
 horizontal_alignment = 1
 
 [node name="Fade" type="ColorRect" parent="UI"]

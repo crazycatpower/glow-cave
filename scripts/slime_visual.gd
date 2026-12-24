@@ -151,6 +151,8 @@ var _happy_r: MeshInstance3D
 var _face_c := Vector3(0.0, 0.375, 0.0)
 var _face_aspect := Vector2.ONE
 var _look_2d := Vector2(0.45, 0.0)
+## Something worth staring at; its eyes follow it whenever it is not busy.
+var wonder: Node3D
 ## Smoothly tracked surface normal angle in radians (0 = flat floor, ±PI/2 = wall, PI = ceiling).
 var _surface_angle := 0.0
 var _target_surface_normal := Vector2.UP
@@ -608,6 +610,7 @@ func _simulate(dt: float) -> void:
 					var mid := (pa + pb) * 0.5
 					var seg := pb - pa
 					if seg.length_squared() < 0.0001:
+						tmp[i] = _o[i]  # squeezed together: no direction to push in, stay where it is
 						continue
 					# In sim-px (y down), ring runs clockwise: outward normal is (+seg.y, -seg.x).
 					var out_n := Vector2(seg.y, -seg.x).normalized()
@@ -650,6 +653,8 @@ func _simulate(dt: float) -> void:
 			_ground_hit_pos = ghit.position
 
 	_centroid = _centroid_of(_o)
+	if not _centroid.is_finite() or _centroid.length() > R * 12.0:
+		_reset_sim()  # never let one bad step cost the player the slime
 	var lo := Vector2(INF, INF)
 	var hi := Vector2(-INF, -INF)
 	for p in _o:
@@ -1159,6 +1164,10 @@ func _update_visuals(dt: float) -> void:
 	_face_c = _face_c.lerp(centre, 1.0 - exp(-22.0 * dt))
 
 	var target_look := _mouse_look_vector()
+	if is_instance_valid(wonder) and vel.length() < 3.0:
+		var at := wonder.global_position - global_position
+		if at.length() < 20.0:
+			target_look = target_look.lerp(Vector2(at.x, at.y).normalized(), 0.92)
 	if sling_pull.length() > 0.08:
 		# While pulling the slingshot, eyes lock intensely onto the launch direction!
 		target_look = (-sling_pull).normalized() * clampf(sling_pull.length() * 1.15, 0.25, 1.0)
@@ -1357,6 +1366,14 @@ func set_absorbed_glow(strength: float, col: Color) -> void:
 	_body_mat.set_shader_parameter("glow", 1.0 + k * 0.45)
 	if _core_mat:
 		_core_mat.albedo_color = Color(0.22, 0.78, 0.38, 0.18).lerp(Color(n.r * 0.8, n.g * 0.8, n.b * 0.8, 0.30), k)
+
+
+## Hurt a moment ago and out of harm's reach for `left` seconds: it thins to a clear bubble
+## and fills again, softer each time.
+func set_frail(left: float) -> void:
+	if _body_mat:
+		var thin := (0.5 + 0.5 * cos(left * 15.0)) * smoothstep(0.0, 0.7, left)
+		_body_mat.set_shader_parameter("frail", 0.85 * thin)
 
 
 ## Leaves a fading afterimage of the current jelly shape (used while dashing).

@@ -36,7 +36,7 @@ var _scatter := 0.0
 var _vel := Vector3.ZERO
 var _body: Node3D
 var _soft: Array[Node3D] = []        # parts that tuck away (snail foot and eyes)
-var _glow: StandardMaterial3D
+var _glow: ShaderMaterial
 var _members: Array[Node3D] = []     # moths / fish
 var _member_data: Array[Dictionary] = []
 
@@ -101,7 +101,7 @@ func _snail(delta: float, ppos: Vector3) -> void:
 	_hide = move_toward(_hide, want, delta * 4.0)
 	for p in _soft:
 		p.scale = Vector3.ONE * maxf(1.0 - _hide, 0.01)
-	_glow.emission_energy_multiplier = lerpf(1.1, 0.25, _hide)
+	_glow.set_shader_parameter("glow", lerpf(0.85, 0.15, _hide))
 	if _hide < 0.05:
 		global_position.x += _dir * 0.22 * delta
 		if global_position.x > x_max - 0.3 or global_position.x < x_min + 0.3:
@@ -156,7 +156,7 @@ func _fish(delta: float, ppos: Vector3) -> void:
 		d.pos = pos
 		d.vx = vx
 		f.global_position = pos
-		f.scale.x = signf(vx) if vx != 0.0 else 1.0
+		f.scale.x = float(d.big) * (signf(vx) if vx != 0.0 else 1.0)
 		(f.get_child(1) as Node3D).rotation.y = sin(_t * (18.0 if float(d.panic) > 0.0 else 7.0) + float(d.ph)) * 0.5
 
 
@@ -194,7 +194,7 @@ func _beetle(delta: float, ppos: Vector3) -> void:
 	var hide_want := 1.0 if _state == 3 and absf(global_position.x - _target_x) < 0.2 else 0.0
 	_hide = move_toward(_hide, hide_want, delta * 5.0)
 	_body.scale = Vector3(_dir, lerpf(1.0, 0.45, _hide), 1.0)
-	_glow.emission_energy_multiplier = lerpf(0.9, 0.2, _hide)
+	_glow.set_shader_parameter("glow", lerpf(0.85, 0.15, _hide))
 
 
 ## Walks toward x along the floor run; true once there.
@@ -225,14 +225,8 @@ func _drifter(delta: float, ppos: Vector3) -> void:
 
 # ------------------------------------------------------------------ looks
 
-func _emissive(col: Color, energy: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(col.r * 0.3, col.g * 0.3, col.b * 0.3)
-	m.emission_enabled = true
-	m.emission = col
-	m.emission_energy_multiplier = energy
-	m.roughness = 0.4
-	return m
+func _emissive(col: Color, energy: float) -> ShaderMaterial:
+	return Sculpt.lit(Color(col.r, col.g, col.b) * 0.55, energy * 0.55, 0.22, 0.6)
 
 
 func _mesh(mesh: Mesh, mat: Material, pos := Vector3.ZERO, parent: Node3D = null) -> MeshInstance3D:
@@ -254,111 +248,154 @@ static func _sphere(r: float, h := -1.0) -> SphereMesh:
 	return s
 
 
+## Its own colour at full strength, however bright the palette entry is.
+func _hue(value := 1.0, sat := 1.0) -> Color:
+	var m := maxf(color.r, maxf(color.g, color.b))
+	var col := Color(color.r / m, color.g / m, color.b / m)
+	return Color.from_hsv(col.h, clampf(col.s * sat, 0.0, 1.0), value)
+
+
+func _shell_material(detail: float) -> ShaderMaterial:
+	return Sculpt.material({"stone_dark": _hue(0.16, 0.9), "stone_light": _hue(0.62, 0.7), "glow_color": _hue(),
+		"glow": 0.85, "veins": 0.8, "moss": 0.0, "detail": detail})
+
+
+func _flesh() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = _hue(0.42, 0.55)
+	m.emission_enabled = true
+	m.emission = _hue(0.14)
+	m.rim_enabled = true
+	m.rim = 0.7
+	m.roughness = 0.35
+	return m
+
+
 func _build_snail() -> void:
-	_glow = _emissive(color, 1.1)
-	var flesh := _emissive(Color(color.r * 0.5, color.g * 0.6, color.b * 0.6), 0.25)
-	var shell := _mesh(_sphere(0.15, 0.26), _glow, Vector3(-0.02, 0.15, 0.0))
-	shell.rotation.z = 0.35
+	_glow = _shell_material(7.0)
+	# The shell coils outward from its middle and opens over the foot.
+	var pts: Array[Vector3] = []
+	var radii: Array[float] = []
+	for i in 23:
+		var k := i / 22.0
+		var a := -1.5 - k * TAU * 2.1
+		var r := 0.012 + 0.125 * pow(k, 1.35)
+		pts.append(Vector3(cos(a) * r, sin(a) * r, 0.055 * (1.0 - k)))
+		radii.append(0.02 + 0.062 * pow(k, 1.2))
+	var shell := _mesh(Sculpt.tube(pts, radii, 3, 10, 0.022), _glow, Vector3(-0.03, 0.19, 0.0))
+	shell.rotation = Vector3(0.0, 0.25, 0.25)
+	var flesh := _flesh()
 	var foot := Node3D.new()
 	_body.add_child(foot)
-	var cap := CapsuleMesh.new()
-	cap.radius = 0.055
-	cap.height = 0.42
-	var foot_mi := _mesh(cap, flesh, Vector3(0.04, 0.05, 0.0), foot)
-	foot_mi.rotation.z = PI * 0.5
-	for zz in [-0.03, 0.03]:
-		var stalk := CylinderMesh.new()
-		stalk.top_radius = 0.008
-		stalk.bottom_radius = 0.014
-		stalk.height = 0.14
-		var st := _mesh(stalk, flesh, Vector3(0.2, 0.14, zz), foot)
-		st.rotation.z = -0.4
-		_mesh(_sphere(0.018), _emissive(Color(1.2, 1.4, 1.0), 1.5), Vector3(0.23, 0.21, zz), foot)
+	var body: Array[Vector3] = [Vector3(-0.27, 0.01, 0), Vector3(-0.12, 0.035, 0), Vector3(0.06, 0.045, 0),
+		Vector3(0.18, 0.075, 0), Vector3(0.245, 0.135, 0), Vector3(0.262, 0.17, 0)]
+	var thick: Array[float] = [0.006, 0.04, 0.055, 0.05, 0.043, 0.012]
+	_mesh(Sculpt.tube(body, thick, 1, 8, 0.03), flesh, Vector3.ZERO, foot)
+	for zz: float in [-0.028, 0.028]:
+		var stalk: Array[Vector3] = [Vector3(0.235, 0.15, zz * 0.6), Vector3(0.265, 0.2, zz), Vector3(0.285, 0.25, zz * 1.5)]
+		var r: Array[float] = [0.012, 0.008, 0.006]
+		_mesh(Sculpt.tube(stalk, r, 1, 5, 0.03), flesh, Vector3.ZERO, foot)
+		_mesh(_sphere(0.014), _emissive(Color(0.9, 1.0, 0.8), 0.8), Vector3(0.287, 0.257, zz * 1.5), foot)
 	_soft.append(foot)
 
 
 func _build_beetle() -> void:
-	_glow = FX.crystal_material(color, 0.9, 1.0)
-	_glow.emission_enabled = true
-	_glow.emission = color
-	_glow.emission_energy_multiplier = 0.9
-	var shell := _mesh(_sphere(0.14, 0.14), _glow, Vector3(0.0, 0.07, 0.0))
-	shell.scale = Vector3(1.25, 1.0, 0.9)
-	var dark := _emissive(Color(0.05, 0.08, 0.12), 0.0)
-	_mesh(_sphere(0.06), dark, Vector3(0.17, 0.05, 0.0))
-	for zz in [-0.05, 0.05]:
-		var ant := CylinderMesh.new()
-		ant.top_radius = 0.004
-		ant.bottom_radius = 0.008
-		ant.height = 0.16
-		var a := _mesh(ant, dark, Vector3(0.24, 0.11, zz))
-		a.rotation.z = -0.9
-	for i in 3:
-		for zz in [-0.09, 0.09]:
-			var leg := CylinderMesh.new()
-			leg.top_radius = 0.006
-			leg.bottom_radius = 0.006
-			leg.height = 0.11
-			var l := _mesh(leg, dark, Vector3(-0.08 + i * 0.08, 0.03, zz))
-			l.rotation.x = signf(zz) * 0.9
+	_glow = _shell_material(6.0)
+	for side: float in [-1.0, 1.0]:  # two wing cases with a seam between them
+		var wing_case := _mesh(Sculpt.stone(Vector3(0.36, 0.2, 0.15), 4, 1.0, 0.0), _glow, Vector3(-0.03, 0.1, side * 0.058))
+		wing_case.rotation = Vector3(side * 0.28, side * 0.1, 0.06)
+	var dark := StandardMaterial3D.new()
+	dark.albedo_color = Color("16242f")
+	dark.roughness = 0.35
+	dark.rim_enabled = true
+	_mesh(Sculpt.stone(Vector3(0.14, 0.14, 0.2), 6, 1.0, 0.0), dark, Vector3(0.14, 0.085, 0.0))
+	_mesh(Sculpt.stone(Vector3(0.1, 0.09, 0.12), 7, 1.0, 0.0), dark, Vector3(0.22, 0.07, 0.0))
+	for zz: float in [-1.0, 1.0]:
+		_mesh(_sphere(0.013), _emissive(_hue(), 0.8), Vector3(0.255, 0.09, zz * 0.04))
+		var horn: Array[Vector3] = [Vector3(0.25, 0.1, zz * 0.02), Vector3(0.32, 0.16, zz * 0.05), Vector3(0.39, 0.16, zz * 0.09)]
+		var r: Array[float] = [0.008, 0.006, 0.004]
+		_mesh(Sculpt.tube(horn, r, 1, 5, 0.04), dark)
+		for i in 3:
+			var x := -0.12 + i * 0.11
+			var leg: Array[Vector3] = [Vector3(x, 0.07, zz * 0.07), Vector3(x + (i - 1) * 0.04, 0.09, zz * 0.15),
+				Vector3(x + (i - 1) * 0.09, 0.0, zz * 0.2)]
+			var lr: Array[float] = [0.014, 0.01, 0.005]
+			_mesh(Sculpt.tube(leg, lr, 1, 5, 0.05), dark)
 
 
 func _build_drifter() -> void:
-	var bell_mat := _emissive(color, 1.2)
-	bell_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	bell_mat.albedo_color.a = 0.65
-	bell_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	var bell := SphereMesh.new()
-	bell.radius = 0.28
-	bell.height = 0.28
-	bell.is_hemisphere = true
-	bell.radial_segments = 14
-	bell.rings = 5
-	_mesh(bell, bell_mat)
-	_mesh(_sphere(0.08), _emissive(Color(color.r * 1.3, color.g * 1.3, color.b * 1.3), 2.0), Vector3(0.0, 0.06, 0.0))
-	var strand_mat := _emissive(color, 0.6)
-	strand_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	for i in 5:
+	var bell: Array[Vector2] = [Vector2(0.235, -0.035)]
+	for k in 15:  # a round dome, drawn in a little at the hem
+		var a := k / 14.0 * PI * 0.5
+		bell.append(Vector2(maxf(0.30 * cos(a) - 0.02 * exp(-k * 0.8), 0.002), 0.27 * sin(a)))
+	var skin := ShaderMaterial.new()
+	skin.shader = preload("res://shaders/jelly.gdshader")
+	var tone := _hue(0.95)
+	skin.set_shader_parameter("tint", Vector3(tone.r, tone.g, tone.b))
+	_mesh(Sculpt.lathe(bell, 40, [], 0.045, 16), skin)
+	var heart: Array[Vector2] = [Vector2(0.002, -0.02), Vector2(0.09, 0.03), Vector2(0.1, 0.09), Vector2(0.05, 0.16), Vector2(0.002, 0.18)]
+	_mesh(Sculpt.lathe(heart, 20, [], 0.2, 4), _emissive(_hue(0.9, 0.8), 0.55)).scale = Vector3.ONE * 0.8
+	for i in 6:
 		var pivot := Node3D.new()
-		pivot.position = Vector3(cos(i * 1.26) * 0.16, 0.0, sin(i * 1.26) * 0.12)
+		var a := i * TAU / 6.0
+		pivot.position = Vector3(cos(a) * 0.19, 0.0, sin(a) * 0.14)
 		_body.add_child(pivot)
-		var q := QuadMesh.new()
-		q.size = Vector2(0.025, randf_range(0.5, 0.9))
-		_mesh(q, strand_mat, Vector3(0.0, -q.size.y * 0.5, 0.0), pivot)
+		var long := randf_range(0.5, 0.95)
+		var pts: Array[Vector3] = []
+		for k in 6:
+			pts.append(Vector3(sin(k * 1.4 + i) * 0.035, -long * k / 5.0, cos(k * 1.1 + i) * 0.03))
+		var r: Array[float] = [0.016, 0.011, 0.007, 0.002]
+		_mesh(Sculpt.tube(pts, r, i, 5, 0.09), _emissive(_hue(0.8), 0.35), Vector3.ZERO, pivot)
 		_members.append(pivot)
 
 
 ## Moths (wings flap about their body) or fish (a body and a tail fin).
 func _build_swarm(n: int, moths: bool) -> void:
-	var col_mat := _emissive(color, 0.9 if moths else 1.0)
-	col_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	if moths:
-		col_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		col_mat.albedo_color.a = 0.8
+	var gauze := Sculpt.gauze()
+	var skin := _flesh()
+	var near := Color(_hue(0.45), 0.9)
+	var far := Color(_hue(0.95, 0.7), 0.62)
 	for i in n:
 		var m := Node3D.new()
 		add_child(m)
 		var d := {"ph": randf() * TAU, "pos": global_position, "flee": Vector3.ZERO}
 		if moths:
-			for side in [-1.0, 1.0]:
+			for side: float in [-1.0, 1.0]:
 				var wing := Node3D.new()
 				m.add_child(wing)
-				var q := QuadMesh.new()
-				q.size = Vector2(0.13, 0.1)
-				_mesh(q, col_mat, Vector3(side * 0.065, 0.0, 0.0), wing)
-			_mesh(_sphere(0.022, 0.08), col_mat, Vector3.ZERO, m)
+				var fore: Array[Vector2] = [Vector2(side * 0.01, 0.02), Vector2(side * 0.07, 0.085), Vector2(side * 0.15, 0.11), Vector2(side * 0.145, 0.05), Vector2(side * 0.09, 0.005), Vector2(side * 0.01, -0.01)]
+				var hind: Array[Vector2] = [Vector2(side * 0.01, 0.0), Vector2(side * 0.09, -0.005), Vector2(side * 0.105, -0.055), Vector2(side * 0.06, -0.09), Vector2(side * 0.01, -0.03)]
+				_mesh(Sculpt.fan(Vector2.ZERO, fore, near, far), gauze, Vector3.ZERO, wing)
+				_mesh(Sculpt.fan(Vector2.ZERO, hind, near, Color(far, 0.45)), gauze, Vector3(0, 0, -0.004), wing)
+			var torso: Array[Vector2] = [Vector2(0.002, -0.06), Vector2(0.011, -0.03), Vector2(0.015, 0.015), Vector2(0.011, 0.045), Vector2(0.002, 0.058)]
+			_mesh(Sculpt.lathe(torso, 7), skin, Vector3.ZERO, m)
+			m.rotation.z = randf_range(-0.5, 0.5)
 		else:
-			var body := _sphere(0.09)
-			var b := _mesh(body, col_mat, Vector3.ZERO, m)
-			b.scale = Vector3(1.8, 0.8, 0.6)
+			# Child 0 is the body, child 1 the tail: a slim fish with long trailing fins.
+			var spine: Array[Vector3] = [Vector3(-0.24, 0.004, 0), Vector3(-0.12, 0.006, 0), Vector3(0.02, 0.012, 0), Vector3(0.12, 0.006, 0), Vector3(0.20, -0.006, 0)]
+			var girth: Array[float] = [0.012, 0.040, 0.066, 0.056, 0.010]
+			var b := _mesh(Sculpt.tube(spine, girth, 1, 11, 0.025), _emissive(_hue(0.85), 0.45), Vector3.ZERO, m)
+			b.scale.z = 0.55
 			var tail := Node3D.new()
-			tail.position = Vector3(-0.15, 0.0, 0.0)
+			tail.position = Vector3(-0.22, 0.004, 0.0)
 			m.add_child(tail)
-			var q := QuadMesh.new()
-			q.size = Vector2(0.14, 0.12)
-			_mesh(q, col_mat, Vector3(-0.06, 0.0, 0.0), tail)
-			# Swap so child 1 is the tail (child 0 the body).
-			m.move_child(tail, 1)
+			var fork: Array[Vector2] = [Vector2(0.02, 0.012), Vector2(-0.07, 0.055), Vector2(-0.17, 0.115), Vector2(-0.25, 0.13), Vector2(-0.16, 0.05), Vector2(-0.10, 0.0), Vector2(-0.15, -0.05), Vector2(-0.22, -0.115), Vector2(-0.15, -0.10), Vector2(-0.06, -0.05), Vector2(0.02, -0.010)]
+			_mesh(Sculpt.fan(Vector2(0.03, 0.0), fork, near, Color(far, 0.25)), gauze, Vector3.ZERO, tail)
+			var fin: Array[Vector2] = [Vector2(0.08, 0.05), Vector2(0.02, 0.115), Vector2(-0.07, 0.14), Vector2(-0.15, 0.115), Vector2(-0.10, 0.07), Vector2(-0.10, 0.03)]
+			_mesh(Sculpt.fan(Vector2(0.0, 0.03), fin, near, Color(far, 0.25)), gauze, Vector3.ZERO, m)
+			var under: Array[Vector2] = [Vector2(0.03, -0.045), Vector2(-0.03, -0.12), Vector2(-0.12, -0.105), Vector2(-0.07, -0.03)]
+			_mesh(Sculpt.fan(Vector2(0.0, -0.02), under, near, Color(far, 0.2)), gauze, Vector3.ZERO, m)
+			var eye := SphereMesh.new()
+			eye.radius = 0.013
+			eye.height = 0.026
+			eye.radial_segments = 8
+			eye.rings = 4
+			var dark := StandardMaterial3D.new()
+			dark.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			dark.albedo_color = Color(0.01, 0.03, 0.04)
+			_mesh(eye, dark, Vector3(0.135, 0.014, 0.026), m)
+			m.scale = Vector3.ONE * randf_range(0.8, 1.35)
+			d.big = m.scale.x
 			d.pos = Vector3(randf_range(x_min + 0.5, x_max - 0.5), randf_range(y_min + 0.3, y_max - 0.3), randf_range(-1.6, 1.6))
 			d.y0 = (d.pos as Vector3).y
 			d.vx = 0.8 * (1.0 if randf() < 0.5 else -1.0)

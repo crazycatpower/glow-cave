@@ -212,53 +212,77 @@ func _sfx(sound: String, vol: float, pitch: float) -> void:
 # ------------------------------------------------------------------ looks
 
 func _build() -> void:
-	var shell := FX.crystal_material(color, 0.8, 1.0)
-	shell.emission_enabled = true
-	shell.emission = color
-	shell.emission_energy_multiplier = 0.45
-	var band := _emissive(Color(color.r * 0.5, color.g * 0.6, color.b * 0.7), 0.3)
-	var dark := _emissive(Color(0.04, 0.06, 0.09), 0.0)
-	# Walking: overlapping shell plates over a row of little legs.
+	var top := maxf(color.r, maxf(color.g, color.b))
+	var hue := Color(color.r / top, color.g / top, color.b / top)
+	var shell := Sculpt.material({"stone_dark": hue * 0.13, "stone_light": hue.lerp(Color.WHITE, 0.2) * 0.55,
+		"glow_color": hue, "glow": 0.6, "veins": 0.35, "moss": 0.0, "detail": 3.6})
+	var dark := StandardMaterial3D.new()
+	dark.albedo_color = Color("16242f")
+	dark.roughness = 0.35
+	dark.rim_enabled = true
+	# Walking: shell plates overlapping from head to tail, over a row of little legs.
 	_walker = Node3D.new()
 	add_child(_walker)
-	for i in 5:
-		var x := -0.24 + i * 0.12
-		var h := 0.2 - absf(x) * 0.25
-		var plate := _mesh(_sphere(0.15), shell if i % 2 == 0 else band, Vector3(x, 0.12, 0.0), _walker)
-		plate.scale = Vector3(0.55, h / 0.15, 1.05)
-	_mesh(_sphere(0.07), dark, Vector3(0.3, 0.07, 0.0), _walker)
-	for i in 4:
-		for zz in [-0.13, 0.13]:
-			var leg := CylinderMesh.new()
-			leg.top_radius = 0.008
-			leg.bottom_radius = 0.008
-			leg.height = 0.09
-			var l := _mesh(leg, dark, Vector3(-0.16 + i * 0.1, 0.03, zz), _walker)
-			l.rotation.x = signf(zz) * 0.8
-	# Rolled up: a banded ball.
+	for i in 7:
+		var x := 0.22 - i * 0.073
+		var k := sqrt(maxf(0.0, 1.0 - pow(x / 0.34, 2.0)))
+		var plate := _mesh(_plate(), shell, Vector3(x, 0.03, 0.0), _walker)
+		plate.scale = Vector3(1.0, 0.24 * k + 0.02, 0.2 * k + 0.03)
+		plate.rotation.z = -x * 0.9
+	_mesh(Sculpt.stone(Vector3(0.16, 0.14, 0.2), 3, 1.0, 0.0), dark, Vector3(0.29, 0.09, 0.0), _walker)
+	for zz: float in [-1.0, 1.0]:
+		_mesh(_sphere(0.016), _emissive(hue, 0.8), Vector3(0.355, 0.11, zz * 0.05), _walker)
+		var feeler: Array[Vector3] = [Vector3(0.34, 0.13, zz * 0.03), Vector3(0.41, 0.2, zz * 0.06), Vector3(0.5, 0.19, zz * 0.1)]
+		var fr: Array[float] = [0.009, 0.007, 0.004]
+		_mesh(Sculpt.tube(feeler, fr, 1, 5, 0.05), dark, Vector3.ZERO, _walker)
+		for i in 5:
+			var x := -0.18 + i * 0.095
+			var leg: Array[Vector3] = [Vector3(x, 0.08, zz * 0.11), Vector3(x, 0.07, zz * 0.19), Vector3(x + 0.02, 0.0, zz * 0.22)]
+			var lr: Array[float] = [0.015, 0.012, 0.006]
+			_mesh(Sculpt.tube(leg, lr, 1, 5, 0.05), dark, Vector3.ZERO, _walker)
+	# Rolled up: the same plates closed into a ball, turning as it rolls.
 	_roller = Node3D.new()
 	_roller.position.y = R
 	add_child(_roller)
-	_mesh(_sphere(R), shell, Vector3.ZERO, _roller)
-	for i in 3:
-		var tor := TorusMesh.new()
-		tor.inner_radius = R * 0.92
-		tor.outer_radius = R * 1.04
-		tor.rings = 12
-		tor.ring_segments = 4
-		var t := _mesh(tor, band, Vector3.ZERO, _roller)
-		t.rotation.z = PI * 0.5 + (i - 1) * 0.6  # bands over the back, turning as it rolls
+	_mesh(_sphere(R * 0.84), dark, Vector3.ZERO, _roller)
+	for i in 8:
+		var pivot := Node3D.new()
+		pivot.rotation.z = TAU * i / 8.0
+		_roller.add_child(pivot)
+		var plate := _mesh(_plate(), shell, Vector3(0.0, R * 0.42, 0.0), pivot)
+		plate.scale = Vector3(1.75, R * 0.62, R * 0.86)
+		plate.rotation.z = 0.2
 	_roller.scale = Vector3.ONE * 0.001
 
 
-func _emissive(col: Color, energy: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(col.r * 0.3, col.g * 0.3, col.b * 0.3)
-	m.emission_enabled = true
-	m.emission = col
-	m.emission_energy_multiplier = energy
-	m.roughness = 0.4
-	return m
+## One arched back plate, 1 m high and 2 m deep, thin along x with a lit rear edge.
+static var _plate_mesh: ArrayMesh
+
+static func _plate() -> ArrayMesh:
+	if _plate_mesh:
+		return _plate_mesh
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var ring := [[0.062, 0.72, 0.0], [0.05, 0.9, 0.0], [0.0, 1.0, 0.0], [-0.055, 1.03, 0.1], [-0.075, 0.97, 0.45], [-0.06, 0.86, 0.0]]
+	var n := 14
+	for i in ring.size():
+		for s in n + 1:
+			var a := PI * s / n
+			st.set_color(Color(ring[i][2], 0.3, 0.0))
+			st.add_vertex(Vector3(ring[i][0], sin(a) * ring[i][1], cos(a) * ring[i][1]))
+	for i in ring.size() - 1:
+		for s in n:
+			var a := i * (n + 1) + s
+			var b := a + n + 1
+			for v: int in [a, a + 1, b, a + 1, b + 1, b]:
+				st.add_index(v)
+	st.generate_normals()
+	_plate_mesh = st.commit()
+	return _plate_mesh
+
+
+func _emissive(col: Color, energy: float) -> ShaderMaterial:
+	return Sculpt.lit(Color(col.r, col.g, col.b) * 0.55, energy * 0.55, 0.22, 0.6)
 
 
 func _mesh(mesh: Mesh, mat: Material, pos: Vector3, parent: Node3D) -> MeshInstance3D:

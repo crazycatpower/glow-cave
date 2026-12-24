@@ -1,5 +1,9 @@
 extends Control
-## Ornamental crystal-tablet frame drawn behind the pause menu text (visual only).
+## The pause menu: the slime dozes, and in the dark under it stands a grid of keys, each
+## with one word for what it does.
+
+var title := ""
+var items: Array = []   # [key token, word]
 
 
 func _ready() -> void:
@@ -26,16 +30,37 @@ func _rule(cx: float, y: float, half_w: float) -> void:
 	_draw_diamond(Vector2(cx + 18.0, y), 2.4, 2.4, gem_col)
 
 
+func _process(_delta: float) -> void:
+	if is_visible_in_tree():
+		queue_redraw()
+
+
 func _draw() -> void:
 	var vp := size
 	var cx := vp.x * 0.5
 	var cy := vp.y * 0.5
-	var outer := Rect2(cx - 306.0, cy - 180.0, 612.0, 360.0)
-	var inner := outer.grow(-7.0)
-	draw_rect(outer, Color(0.018, 0.034, 0.056, 0.94), true)
-	draw_rect(outer, Color(0.32, 0.68, 0.82, 0.45), false, 1.5)
-	draw_rect(inner, Color(0.45, 0.85, 0.96, 0.55), false, 1.2)
-	for corner in [outer.position, Vector2(outer.end.x, outer.position.y), outer.end, Vector2(outer.position.x, outer.end.y)]:
-		_draw_diamond(corner, 5.0, 5.0, Color(0.58, 0.94, 1.0, 0.85))
-	_rule(cx, outer.position.y + 20.0, 200.0)
-	_rule(cx, outer.end.y - 20.0, 200.0)
+	var rows := ceili(items.size() / 3.0)
+	var tall := 150.0 + rows * 50.0
+	var outer := Rect2(cx - 330.0, cy - tall * 0.5, 660.0, tall)
+	PageBack.ink(self, Vector2(cx, cy), Vector2(590.0, tall * 0.92), 0.92)
+	var t := Time.get_ticks_msec() * 0.001
+	PageBack.slime(self, Vector2(cx, outer.position.y - 14.0 + 1.5 * sin(t * 1.6)), 25.0, 0.0, 0.2)
+	_rule(cx, outer.position.y + 86.0, 170.0)
+	var font := ThemeDB.fallback_font
+	draw_string(font, Vector2(outer.position.x, outer.position.y + 62.0), title, HORIZONTAL_ALIGNMENT_CENTER, outer.size.x, 29, Color("ffdb91"))
+	for i in items.size():
+		var p := Vector2(outer.position.x + 46.0 + (i % 3) * 200.0, outer.position.y + 128.0 + floori(i / 3.0) * 50.0)
+		var tokens: Array = items[i][0]
+		var w := KeyPrompts.row_width(tokens)
+		KeyPrompts.draw_keys(self, p + Vector2(w * 0.5, 0.0), tokens, 1.0, 2.0)
+		draw_string(font, p + Vector2(w + 12.0, 6.0), items[i][1], HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color(0.72, 0.87, 0.94))
+
+
+## Puts the menu on a shell scene's PauseOverlay in place of its plain label.
+static func install(overlay: Control, heading: String, keys: Array) -> void:
+	overlay.get_node("PauseText").hide()
+	var frame: Control = load("res://scripts/pause_frame.gd").new()
+	frame.name = "PauseFrame"
+	frame.title = heading
+	frame.items = keys
+	overlay.add_child(frame)

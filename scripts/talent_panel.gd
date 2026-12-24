@@ -28,6 +28,7 @@ func _ready() -> void:
 	process_mode = PROCESS_MODE_ALWAYS
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	mouse_filter = MOUSE_FILTER_STOP
+	PageBack.put_behind(self, "crossroads", 0.26)
 
 
 func _process(delta: float) -> void:
@@ -124,8 +125,7 @@ func label(pos: Vector2, width: float, value: String, px: int, tint: Color, alig
 
 
 func glow(p: Vector2, r: float, c: Color, strength: float) -> void:
-	for j in 12:
-		draw_circle(p, r * (1.0 - j * 0.07), Color(c, strength * (1.0 + j) / 65.0))
+	PageBack.glow(self,p,r * 0.30,c,strength * 0.5)
 
 
 func branch(a: Vector2, b: Vector2, c: Color, lit: bool) -> void:
@@ -166,7 +166,7 @@ func rune(p: Vector2, i: int, tint: Color) -> void:
 		for path: Array in marks[i]:
 			var line := PackedVector2Array()
 			for n in range(0,path.size(),2):
-				line.append(p + Vector2(path[n],path[n+1]))
+				line.append(p + Vector2(path[n],path[n+1]) * 0.82)
 			draw_polyline(line,tint,2.0,true)
 		return
 	var sides := 7
@@ -188,13 +188,34 @@ func value(slot: int, extra := 0) -> String:
 	return ["%.1f 米", "%.2f 米/秒", "%.0f 點"][slot] % amount
 
 
+## A pane of still water: a dark, faintly tinted sheet with round corners.
+func plate(box: Rect2, tint: Color, fill: float, edge: float, corner := 16) -> void:
+	var pane := StyleBoxFlat.new()
+	pane.bg_color = Color("071826").lerp(tint,fill)
+	pane.bg_color.a = 0.86
+	pane.border_color = Color(tint,edge)
+	pane.set_border_width_all(1)
+	pane.set_corner_radius_all(corner)
+	pane.anti_aliasing_size = 1.2
+	draw_style_box(pane,box)
+
+
+## Where the chosen talent is written: a dark pool under a thread of light.
+func bed(tint: Color) -> void:
+	PageBack.ink(self,Vector2(640,616),Vector2(760,84),0.80)
+	for side: float in [-1.0,1.0]:
+		draw_polyline_colors(PackedVector2Array([Vector2(640 + side * 14,568),Vector2(640 + side * 540,568)]),PackedColorArray([Color(tint,0.75),Color(tint,0.0)]),1.5,true)
+	OrbPips.petal(self,Vector2(640,574),Vector2.UP,12,3.6,Color(tint,0.35),tint,1.2)
+
+
 func draw_stats() -> void:
 	for slot in 3:
 		var box := stat_rect(slot)
 		var color: Color = COLORS[slot]
-		draw_rect(box, Color(color,0.18 if stat == slot else 0.065))
+		PageBack.ink(self,box.get_center(),Vector2(box.size.x * 0.68,52),0.55)
 		if stat == slot:
-			draw_rect(box,color,false,1.5)
+			glow(box.get_center(),120,color,0.16)
+		draw_line(box.position + Vector2(12,58),box.position + Vector2(200,58),Color(color,0.95 if stat == slot else 0.22),2.0 if stat == slot else 1.0,true)
 		label(box.position + Vector2(12,23),185,"%d   %s" % [slot + 1,TreeData.STAT_NAMES[slot]],16,color,HORIZONTAL_ALIGNMENT_LEFT)
 		label(box.position + Vector2(12,47),185,value(slot),19,WHITE,HORIZONTAL_ALIGNMENT_LEFT)
 		for i in TreeData.MAX_RANK:
@@ -206,26 +227,21 @@ func draw_upgrade() -> void:
 	var level := tree.rank(stat)
 	var full := level == TreeData.MAX_RANK
 	var text := value(stat) if full else value(stat) + "   →   " + value(stat,1)
-	var notes := ["每級增加 0.5 米基礎長度，與泉螢和藤脈天賦疊加。","每級增加 0.4 米/秒，在乘風加成後計算。","每級增加 1 點生命上限。新生命格可在靈泉補滿，重配不會回血。"]
-	draw_rect(Rect2(82,566,1116,95), Color("102339"))
-	draw_rect(Rect2(82,566,4,95),accent)
-	label(Vector2(111,602),790,"%s    %d / %d        %s" % [TreeData.STAT_NAMES[stat],level,TreeData.MAX_RANK,text],21,accent,HORIZONTAL_ALIGNMENT_LEFT)
-	label(Vector2(111,636),800,notes[stat],18,WHITE,HORIZONTAL_ALIGNMENT_LEFT)
+	bed(accent)
+	label(Vector2(111,621),790,"%s    %d / %d        %s" % [TreeData.STAT_NAMES[stat],level,TreeData.MAX_RANK,text],21,accent,HORIZONTAL_ALIGNMENT_LEFT)
 	var enabled := not full and tree.points() > 0
-	draw_rect(BUY,accent if enabled else Color("1b334a"))
-	label(BUY.position + Vector2(0,34),BUY.size.x,"已滿級" if full else ("提升   ·   1 點" if enabled else "需要 1 點"),19,Color("071421") if enabled else PALE)
+	plate(BUY,accent,0.78 if enabled else 0.06,0.9 if enabled else 0.22,12)
+	label(BUY.position + Vector2(0,34),BUY.size.x,"✓" if full else "★ 1",19,Color("071421") if enabled else PALE)
 
 
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO,size), Color("041120f9"))
-	for i in 125:
-		var p := Vector2(fmod(i * 541.1,1280),fmod(i * i * 13.4,720))
-		draw_circle(p, 0.8 + i % 2, Color(PALE,0.16 + sin(clock + i) * 0.1))
 	label(Vector2(87,61),380,"泉 脈 天 賦",32,WHITE,HORIZONTAL_ALIGNMENT_LEFT)
-	var next := "靈光已集滿" if lights >= 36 else "再集 %d 道靈光獲得 1 點" % (3 - lights % 3)
 	draw_stats()
-	label(Vector2(949,65),247,next,15,PALE)
-	label(Vector2(976,39),196,"可用點數  %d" % tree.points(),23,GOLD)
+	Glyphs.draw(self,"star",Vector2(1010,38),13,GOLD,clock)
+	label(Vector2(1030,46),60,str(tree.points()),24,GOLD,HORIZONTAL_ALIGNMENT_LEFT)
+	if lights < 36:  # lights gathered toward the next point
+		for i in 3:
+			draw_circle(Vector2(1090 + i * 22,38),6,GOLD if i < lights % 3 else Color(GOLD,0.4),i < lights % 3,-1 if i < lights % 3 else 1.4,true)
 	label(Vector2(1196,60),52,"×",30,PALE)
 	draw_line(Vector2(84,82),Vector2(1196,82),Color(PALE,0.28))
 	for lane in 3:
@@ -238,56 +254,60 @@ func _draw() -> void:
 			for parent in tree.parents(i):
 				branch(spot(parent),spot(i),c,tree.owned.has(TreeData.IDS[parent]))
 	glow(ROOT,98,Color("6aebde"),0.9)
-	draw_arc(ROOT,38,0,TAU,64,Color(WHITE,0.5),1.3,true)
-	draw_circle(ROOT,23,Color("a5ffeb"))
-	for side in [-1,1]:
-		draw_circle(ROOT + Vector2(side * 8,-2),3.8,Color("0b2234"))
+	PageBack.slime(self,ROOT + Vector2(0,sin(clock * 2.0) * 2.0),27.0,0.0 if fmod(clock,4.1) < 0.12 else 1.0,0.3)
 	for i in TreeData.IDS.size():
 		var p := spot(i)
 		var c: Color = COLORS[floori(i / 5.0)]
 		var learned := tree.owned.has(TreeData.IDS[i])
 		var tint := c if tree.ready_for(i) else c.darkened(0.45)
-		var r := 26 if i % 5 == 4 else 21
+		var r := 24.0 if i % 5 == 4 else 17.0
 		if learned or (stat < 0 and i == focus):
 			glow(p,62 + sin(clock * 3) * 4,c,0.66)
-		draw_circle(p,r,c if learned else Color("0a2031"))
-		draw_arc(p,r,0,TAU,48,tint,2.2,true)
+		var bloom := 1.0 if learned else 0.0
+		for ring in 2:  # a bud until it is learned, then a flower
+			for k in 8:
+				var dir := Vector2.from_angle(TAU * (k + 0.5 * ring) / 8.0 + 0.04 * sin(clock + i))
+				OrbPips.petal(self,p + dir * r * 0.72,dir,r * lerpf(0.42,1.0 - 0.2 * ring,bloom),r * 0.30,Color(tint,lerpf(0.10,0.40,bloom)),Color(tint,lerpf(0.55,0.95,bloom) * (1.0 - 0.4 * ring)),1.2)
+		draw_circle(p,r * 0.86,c if learned else Color("06151f"),true,-1.0,true)
+		draw_arc(p,r * 0.86,0,TAU,48,tint,1.6,true)
 		rune(p,i,Color("0a2031") if learned else tint)
 		if stat < 0 and i == focus:
-			draw_arc(p,r + 7 + flash * 12,0,TAU,64,WHITE,1.8,true)
-		label(p + Vector2(-48,49 if r == 26 else 45),96,TreeData.NAMES[i],18,WHITE if (stat < 0 and i == focus) or learned else PALE)
+			draw_arc(p,r * 1.5 + 2 + sin(clock * 3.0) + flash * 12,0,TAU,64,Color(WHITE,0.85),1.6,true)
+		label(p + Vector2(-48,60 if i % 5 == 4 else 46),96,TreeData.NAMES[i],18,WHITE if (stat < 0 and i == focus) or learned else PALE)
 	if stat >= 0:
 		draw_upgrade()
 	else:
 		draw_talent()
-	label(Vector2(86,692),850,"1 / 2 / 3 提升屬性    ·    方向鍵或滑鼠選擇    ·    Enter 確認    ·    T / Esc 返回",16,PALE,HORIZONTAL_ALIGNMENT_LEFT)
-	label(Vector2(938,692),257,"再按 R 確認退還全部點數" if confirming else "R   免費重配",17,GOLD,HORIZONTAL_ALIGNMENT_RIGHT)
+	KeyPrompts.draw_keys(self,Vector2(330,686),["1","2","3","=  ","left","up","down","right",">","Enter"],0.85,2.0)
+	KeyPrompts.draw_keys(self,Vector2(1080,686),["R","R"] if confirming else ["R"],0.5 + 0.5 * sin(clock * 6.0) if confirming else 0.85,2.0)
+	var again := Vector2(1130,686)
+	draw_arc(again,9,-0.4,4.6,24,GOLD,2.0,true)
+	draw_colored_polygon(PackedVector2Array([again + Vector2(4,-10),again + Vector2(14,-8),again + Vector2(8,1)]),GOLD)
 
 
 func draw_talent() -> void:
 	var accent: Color = COLORS[floori(focus / 5.0)]
-	draw_rect(Rect2(82,566,1116,95), Color("102339"))
-	draw_rect(Rect2(82,566,4,95),accent)
+	bed(accent)
 	var title: String = TreeData.NAMES[focus]
 	if focus == 6 and not hard:
-		title += "     ·     收集 6 道靈光，解鎖硬化後生效"
+		KeyPrompts.draw_keys(self,Vector2(850,614),["@lock","@orb","=6"],1.0,clock)
 	if focus in [7,9] and not elastic:
-		title += "     ·     找回小浪，解鎖彈性後生效"
+		KeyPrompts.draw_keys(self,Vector2(850,614),["@lock","@firefly#63ebff"],1.0,clock)
 	label(Vector2(111,602),770,title,21,accent,HORIZONTAL_ALIGNMENT_LEFT)
 	label(Vector2(111,636),795,TreeData.DETAILS[focus],18,WHITE,HORIZONTAL_ALIGNMENT_LEFT)
-	var action := "習得   ·   %d 點" % tree.cost(focus)
+	var action := "★ %d" % tree.cost(focus)
 	var enabled := false
 	if tree.owned.has(TreeData.IDS[focus]):
-		action = "已習得"
+		action = "✓"
 	elif not tree.ready_for(focus):
 		var needs := PackedStringArray()
 		for k in tree.parents(focus):
 			needs.append(TreeData.NAMES[k])
-		action = "先學 " + " 或 ".join(needs)
+		action = "← " + " / ".join(needs)
 	elif tree.points() < tree.cost(focus):
-		action = "需要 %d 點" % tree.cost(focus)
+		action = "★ %d" % tree.cost(focus)
 	else:
 		enabled = true
-	draw_rect(BUY,accent if enabled else Color("1b334a"))
+	plate(BUY,accent,0.78 if enabled else 0.06,0.9 if enabled else 0.22,12)
 	label(BUY.position + Vector2(0,34),BUY.size.x,action,19,Color("071421") if enabled else PALE)
 

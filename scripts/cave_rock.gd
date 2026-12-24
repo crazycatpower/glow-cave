@@ -2,7 +2,7 @@
 class_name CaveRock
 extends StaticBody3D
 ## Procedural 3D cave rock slab: noise-sculpted 3D mesh, crisp BoxShape3D collision,
-## swaying 3D moss/grass blades on top, optional 3D stalactites and hanging roots.
+## swaying 3D moss/grass blades on top and hanging roots.
 ## Origin = center of the rock box (walkable top is at local y = +size.y * 0.5).
 
 const ROCK_MAT := preload("res://materials/rock_material.tres")
@@ -15,8 +15,6 @@ const GRASS_MAT := preload("res://materials/grass_material.tres")
 @export var collide := true
 @export_group("Decoration")
 @export var moss := true
-@export var stalactites := 0
-@export var stalactite_length := Vector2(1.0, 3.6)
 @export var hanging_roots := 0
 
 var _sig: Array = []
@@ -34,7 +32,7 @@ func _process(_delta: float) -> void:
 
 
 func _signature() -> Array:
-	return [size, rock_seed, roughness_amp, collide, moss, stalactites, stalactite_length, hanging_roots]
+	return [size, rock_seed, roughness_amp, collide, moss, hanging_roots]
 
 
 func _rebuild() -> void:
@@ -70,9 +68,6 @@ func _rebuild() -> void:
 	if moss and w >= 2.0:
 		_build_moss_grass(rng, w, hh, hd)
 
-	# 4. 3D stalactites hanging from the underside.
-	if stalactites > 0:
-		_build_stalactites(rng, w, hh, hd)
 
 	# 5. 3D hanging roots under ledges & ceilings.
 	if hanging_roots > 0:
@@ -324,53 +319,6 @@ func _make_blade_mesh() -> ArrayMesh:
 			st.set_uv(Vector2(0, ua)); st.add_vertex(a + Vector3(-wa, 0, 0))
 			st.set_uv(Vector2(1, ua)); st.add_vertex(a + Vector3(wa, 0, 0))
 			st.set_uv(Vector2(0.5, 0.0)); st.add_vertex(b)
-	return st.commit()
-
-
-func _build_stalactites(rng: RandomNumberGenerator, w: float, hh: float, hd: float) -> void:
-	for i in stalactites:
-		var length := rng.randf_range(stalactite_length.x, stalactite_length.y)
-		var rad := rng.randf_range(0.34, 0.88)
-		var m := MeshInstance3D.new()
-		m.mesh = _make_craggy_cone(rad, length, float(i) * 3.7 + float(rock_seed))
-		m.material_override = ROCK_MAT
-		# Keep decorative stalactites strictly behind the play line (z = 0) so ceiling-crawling slimes never clip them.
-		var z_front := -maxf(1.25, rad + 0.65)
-		var z_back := minf(-hd * 0.85, z_front - 0.35)
-		m.position = Vector3(
-			rng.randf_range(-w * 0.44, w * 0.44),
-			-hh - length * 0.40,
-			rng.randf_range(z_back, z_front)
-		)
-		m.rotation = Vector3(rng.randf_range(-0.06, 0.06), rng.randf_range(0, TAU), rng.randf_range(-0.06, 0.06))
-		add_child(m)
-
-
-func _make_craggy_cone(rad: float, length: float, salt: float) -> ArrayMesh:
-	var cyl := CylinderMesh.new()
-	cyl.top_radius = rad
-	cyl.bottom_radius = 0.03
-	cyl.height = length
-	cyl.radial_segments = 10
-	cyl.rings = 6
-	var arr := cyl.get_mesh_arrays()
-	var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-	for k in verts.size():
-		var v := verts[k]
-		var u := clampf(v.y / maxf(length, 0.01) + 0.5, 0.0, 1.0)  # 0 at tip, 1 at ceiling root
-		var ang := atan2(v.z, v.x)
-		var flute := 1.0 + 0.20 * sin(ang * 3.0 + u * 4.5 + salt) * u + 0.10 * cos(ang * 5.0 - u * 3.2) * u
-		var flare := 1.0 + 0.25 * pow(u, 3.0)
-		v.x *= flute * flare
-		v.z *= flute * flare
-		verts[k] = v
-	arr[Mesh.ARRAY_VERTEX] = verts
-	arr[Mesh.ARRAY_TANGENT] = null
-	var st := SurfaceTool.new()
-	var tmp := ArrayMesh.new()
-	tmp.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-	st.create_from(tmp, 0)
-	st.generate_normals()
 	return st.commit()
 
 

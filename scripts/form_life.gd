@@ -212,14 +212,8 @@ func plant(at: Vector3, n: Vector3, col: Color) -> void:
 		tw2.tween_callback(old.queue_free)
 
 
-func _emissive(col: Color, energy: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(col.r * 0.3, col.g * 0.3, col.b * 0.3)
-	m.emission_enabled = true
-	m.emission = col
-	m.emission_energy_multiplier = energy
-	m.roughness = 0.5
-	return m
+func _emissive(col: Color, energy: float) -> ShaderMaterial:
+	return Sculpt.lit(Color(col.r, col.g, col.b) * 0.55, energy * 0.55, 0.22, 0.6)
 
 
 func _mesh(mesh: Mesh, mat: Material, pos: Vector3, parent: Node3D) -> MeshInstance3D:

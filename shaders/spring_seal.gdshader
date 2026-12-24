@@ -21,4 +21,6 @@ void fragment() {
 	vec3 ink = mix(tint, vec3(1.0,0.66,0.22), 0.68);
 	ALBEDO = ink * (ring * 0.58 + marks + stars) + tint * (lace * 0.38 + leaf * 0.43 + 0.11 * exp(-9.0*abs(r-0.66)));
 	ALPHA = smoothstep(0.0, 0.34, 0.8 - p.y) * (0.68 + 0.16 * sin(1.4 * TIME));
+	// Never below black: the glow would make a flash of it.
+	ALBEDO = max(ALBEDO, vec3(0.0));
 }

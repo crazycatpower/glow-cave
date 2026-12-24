@@ -293,17 +293,12 @@ func _ray(from: Vector3, to: Vector3) -> Dictionary:
 
 # ------------------------------------------------------------------ looks
 
-func _shade_mat() -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(0.04, 0.025, 0.07)
-	m.roughness = 0.6
-	m.emission_enabled = true
-	m.emission = Color(0.25, 0.08, 0.4)
-	m.emission_energy_multiplier = 0.35
-	m.rim_enabled = true
-	m.rim = 0.9
-	m.rim_tint = 0.2
-	return m
+func _shade_mat(params := {}) -> ShaderMaterial:
+	var base := {"dark": Color("0a0716"), "light": Color("33225a"), "sheen": Color("8d6fd8"),
+		"glow_color": Vector3(0.75, 0.28, 1.25), "glow": 0.6, "gloss": 0.5, "detail": 3.6}
+	base.merge(params, true)
+	base["threat"] = 1.0
+	return Sculpt.hide(base)
 
 
 func _glow_mat(col: Color, energy: float) -> StandardMaterial3D:
@@ -346,55 +341,71 @@ static func _cone(r: float, h: float) -> CylinderMesh:
 
 func _build_crawler() -> void:
 	var shade := _shade_mat()
-	var spike := _glow_mat(Color(0.55, 0.15, 0.9), 0.8)
 	_eye_mat = _glow_mat(EYE, 1.0)
-	var torso := _mesh(_sphere(0.3), shade, Vector3(0.0, 0.28, 0.0), _body)
-	torso.scale = Vector3(1.6, 0.85, 1.0)
-	_mesh(_sphere(0.2), shade, Vector3(0.42, 0.3, 0.0), _body)
-	for zz in [-0.09, 0.09]:
-		_mesh(_sphere(0.05), _eye_mat, Vector3(0.56, 0.36, zz + 0.04), _body)
-	# Jagged spines along the back.
+	# A low plated back over a soft belly.
+	Sculpt.part(_body, Sculpt.sheet(40, 18, func(u: float, v: float) -> Vector3:
+		var a := v * TAU
+		var f := fposmod(u * 5.0, 1.0)
+		var r := 0.30 * pow(sin(PI * (0.06 + 0.86 * u)), 0.6) * (0.90 + 0.15 * sqrt(f) - 0.14 * smoothstep(0.88, 1.0, f))
+		return Vector3(-0.50 + 0.94 * u, 0.28 + sin(a) * r * (0.95 if sin(a) > 0.0 else 0.6), cos(a) * r),
+		func(u: float, _v: float) -> Color:
+			var f := fposmod(u * 5.0, 1.0)
+			return Color(smoothstep(0.14, 0.0, f) * 0.8, smoothstep(0.65, 0.9, f), 0.0), true), shade)
+	Sculpt.part(_body, Sculpt.stone(Vector3(0.42, 0.32, 0.38), 6, 0.85, 0.08), shade, Vector3(0.44, 0.28, 0.0))
+	for zz: float in [-1.0, 1.0]:
+		for k in 2:
+			var eye := _mesh(_sphere(0.052 - k * 0.018), _eye_mat, Vector3(0.56 - k * 0.10, 0.33 + k * 0.05, zz * 0.13), _body)
+			eye.scale = Vector3(1.2, 0.75, 0.9)
+		Sculpt.part(_body, Sculpt.tube([Vector3(0.56, 0.2, zz * 0.09), Vector3(0.72, 0.17, zz * 0.13), Vector3(0.80, 0.12, zz * 0.02)],
+			[0.035, 0.028, 0.005], 3, 6, 0.04), shade)
+	# Hooked spines along the back.
+	var spike := Sculpt.facet(Color(0.95, 0.35, 1.7), 0.36)
 	for i in 5:
-		var x := -0.36 + i * 0.17
-		var sp := _mesh(_cone(0.07, 0.3 - absf(x) * 0.2), spike, Vector3(x, 0.52, 0.0), _body)
-		sp.rotation.z = -0.35 - x * 0.4
+		var x := -0.34 + i * 0.16
+		var tall := 0.36 - absf(x + 0.02) * 0.35
+		var sp := _mesh(FX.crystal_prism(0.055, tall, 5, 0.8), spike, Vector3(x, 0.48 - absf(x) * 0.1, 0.0), _body)
+		sp.rotation.z = 0.45 - x * 0.3
 	for i in 3:
-		for zz in [-0.22, 0.22]:
+		for zz: float in [-1.0, 1.0]:
 			var pivot := Node3D.new()
-			pivot.position = Vector3(-0.22 + i * 0.22, 0.2, zz)
+			pivot.position = Vector3(-0.22 + i * 0.22, 0.2, zz * 0.2)
 			_body.add_child(pivot)
-			var leg := CylinderMesh.new()
-			leg.top_radius = 0.02
-			leg.bottom_radius = 0.012
-			leg.height = 0.32
-			_mesh(leg, shade, Vector3(0.0, -0.12, 0.0), pivot)
+			Sculpt.part(pivot, Sculpt.tube([Vector3.ZERO, Vector3(0.0, 0.02, zz * 0.03), Vector3(0.02, -0.14, zz * 0.05), Vector3(0.0, -0.28, 0.0)],
+				[0.045, 0.045, 0.028, 0.006], i + 2, 6, 0.05), shade)
 			_legs.append(pivot)
 
 
 func _build_bat() -> void:
 	var shade := _shade_mat()
-	var membrane := _shade_mat()
-	membrane.emission = Color(0.45, 0.12, 0.6)
-	membrane.emission_energy_multiplier = 0.5
-	membrane.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var membrane := _shade_mat({"dark": Color("120a26"), "light": Color("41226e"), "veins": 0.8, "glow": 0.35, "detail": 3.0, "gloss": 0.2, "inside": 1.0})
 	_eye_mat = _glow_mat(EYE, 1.0)
-	var torso := _mesh(_sphere(0.22), shade, Vector3.ZERO, _body)
-	torso.scale = Vector3(0.9, 1.15, 0.8)
-	for zz in [-0.07, 0.07]:
-		_mesh(_sphere(0.045), _eye_mat, Vector3(zz, 0.08, 0.18), _body)
-		var ear := _mesh(_cone(0.06, 0.18), shade, Vector3(zz * 1.6, 0.27, 0.0), _body)
-		ear.rotation.z = -signf(zz) * 0.3
-	for s in [1.0, -1.0]:
+	Sculpt.part(_body, Sculpt.stone(Vector3(0.40, 0.52, 0.38), 8, 0.95, 0.09), shade)
+	Sculpt.part(_body, Sculpt.stone(Vector3(0.36, 0.30, 0.34), 4, 0.95, 0.06), shade, Vector3(0, 0.2, 0.06))
+	for s: float in [1.0, -1.0]:
+		var eye := _mesh(_sphere(0.05), _eye_mat, Vector3(s * 0.085, 0.22, 0.215), _body)
+		eye.scale = Vector3(1.25, 0.7, 0.5)
+		eye.rotation.z = s * 0.45
+		Sculpt.part(_body, Sculpt.tube([Vector3(s * 0.09, 0.28, 0.02), Vector3(s * 0.17, 0.42, 0.0), Vector3(s * 0.15, 0.56, -0.02)],
+			[0.065, 0.05, 0.006], 3, 7, 0.04), shade)
 		var pivot := Node3D.new()
-		pivot.position = Vector3(s * 0.15, 0.05, 0.0)
+		pivot.position = Vector3(s * 0.12, 0.08, 0.0)
 		_body.add_child(pivot)
-		# Wing: a stretched, flattened prism with a ragged trailing edge.
-		var pm := PrismMesh.new()
-		pm.size = Vector3(0.75, 0.42, 0.02)
-		pm.left_to_right = 0.0 if s > 0.0 else 1.0
-		var w := _mesh(pm, membrane, Vector3(s * 0.38, -0.08, 0.0), pivot)
-		w.rotation.z = PI
-		for k in 3:
-			var claw := _mesh(_cone(0.035, 0.12), shade, Vector3(s * (0.2 + k * 0.22), -0.27 - k * 0.02, 0.0), pivot)
-			claw.rotation.z = PI
+		# Three long fingers with skin hung between them, scalloped along the back.
+		var tips: Array[Vector2] = [Vector2(0.88, 0.16), Vector2(0.74, -0.32), Vector2(0.42, -0.46), Vector2(0.04, -0.30)]
+		Sculpt.part(pivot, Sculpt.sheet(10, 30, func(u: float, v: float) -> Vector3:
+			var f := v * 3.0
+			var j := mini(int(f), 2)
+			var k := f - j
+			var reach := tips[j].lerp(tips[j + 1], k) * (1.0 - 0.20 * sin(k * PI))
+			var wrist := Vector2(0.30, 0.20)
+			var p := (wrist * sin(u * PI) * 0.35 + reach * u)
+			return Vector3(p.x * s, p.y, sin(k * PI) * 0.05 * u - u * u * 0.05),
+			func(u: float, v: float) -> Color:
+				var k := absf(fposmod(v * 3.0 + 0.5, 1.0) - 0.5)
+				return Color(0.0, smoothstep(0.12, 0.0, k) * 0.8, 0.0)), membrane)
+		Sculpt.part(pivot, Sculpt.tube([Vector3.ZERO, Vector3(s * 0.30, 0.20, 0.0), Vector3(s * 0.88, 0.16, -0.05)], [0.05, 0.032, 0.006], 5, 6, 0.06), shade)
+		for j in [1, 2]:
+			var tip := tips[j]
+			Sculpt.part(pivot, Sculpt.tube([Vector3(s * 0.28, 0.18, 0.0), Vector3(s * lerpf(0.28, tip.x, 0.55) + s * 0.03, lerpf(0.18, tip.y, 0.5), 0.0),
+				Vector3(s * tip.x, tip.y, -0.05)], [0.022, 0.018, 0.004], j, 5, 0.06), shade)
 		_wings.append(pivot)

@@ -2,13 +2,16 @@
 render_mode unshaded, fog_disabled, blend_mix, depth_draw_never, cull_disabled;
 
 // Slow-drifting low-lying cave mist ribbon (purely decorative).
+#include "res://shaders/air.gdshaderinc"
 uniform vec4 mist_color : source_color = vec4(0.22, 0.56, 0.68, 0.22);
 uniform float scroll_speed = 0.045;
 uniform float noise_scale = 2.6;
 uniform float seed_offset = 0.0;
 
 float hash21(vec2 p) {
-	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+	vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+	q += dot(q, q.yzx + 33.33);
+	return fract((q.x + q.y) * q.z);
 }
 
 float vnoise(vec2 p) {
@@ -39,7 +42,9 @@ void fragment() {
 		* smoothstep(0.0, 0.35, UV.y) * smoothstep(1.0, 0.65, UV.y);
 	float ndotv = abs(dot(normalize(NORMAL), normalize(VIEW)));
 	float view_fade = smoothstep(0.05, 0.4, ndotv);
-	ALBEDO = mist_color.rgb;
+	ALBEDO = mix(mist_color.rgb, cave_air() * 1.3, 0.6);
 	ALPHA = clamp(cloud * feather * view_fade * mist_color.a, 0.0, 1.0);
+	// Never below black: the glow would make a flash of it.
+	ALBEDO = max(ALBEDO, vec3(0.0));
 }
 

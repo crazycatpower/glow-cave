@@ -121,6 +121,10 @@ func run() -> void:
 				if shrine.ability_id == gate.keeper:
 					player.global_position = shrine.global_position
 					shrine._process(0.016)
+					# The gate rises in the rescue scene: skip to it and let it finish.
+					world.director.skip()
+					for i in 100:
+						await physics_frame
 					break
 			await physics_frame
 			player.global_position = open_side - Vector3.UP * Player.BODY_R

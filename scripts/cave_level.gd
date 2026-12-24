@@ -54,6 +54,7 @@ func _ready() -> void:
 		_props = Node3D.new()
 		_props.name = "Props"
 		get_parent().add_child.call_deferred(_props)
+	_map_mass()
 	_build_rocks("#")
 	_build_rocks("=")
 	_build_slopes()
@@ -81,9 +82,17 @@ func light_return(id: String, color: Color) -> void:
 
 
 func _guide_lights(cells: Array[Vector2i], color: Color, flowing := false) -> void:
+	# A drift of motes on slow air, not a ruled line: the path bends round its corners, swells
+	# up and down as it goes, and the smaller lights stray from it.
 	var path := Curve3D.new()
-	for cell in cells:
-		path.add_point(cell_center(cell.x, cell.y) + Vector3(0, 0, -1.0))
+	for i in cells.size():
+		var here := cell_center(cells[i].x, cells[i].y)
+		var before := cell_center(cells[maxi(i - 1, 0)].x, cells[maxi(i - 1, 0)].y)
+		var after := cell_center(cells[mini(i + 1, cells.size() - 1)].x, cells[mini(i + 1, cells.size() - 1)].y)
+		var lean := (after - before).normalized() * minf(here.distance_to(before), here.distance_to(after)) * 0.36
+		path.add_point(here + Vector3(0, 0, -1.0), -lean, lean)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5 + cells[0].x * 31 + cells[0].y
 	var mesh := QuadMesh.new()
 	mesh.size = Vector2.ONE * 0.64
 	var trail := MultiMesh.new()
@@ -91,21 +100,33 @@ func _guide_lights(cells: Array[Vector2i], color: Color, flowing := false) -> vo
 	trail.use_colors = true
 	trail.use_custom_data = flowing
 	trail.mesh = mesh
-	trail.instance_count = ceili(path.get_baked_length() / 0.72)
+	var long := path.get_baked_length()
+	trail.instance_count = ceili(long / 0.36)
 	for i in trail.instance_count:
-		var point := path.sample_baked(i * 0.72)
-		point.x += sin(i * 0.43) * 0.33
-		var scale_factor := 1.0 if i % 4 == 0 else 0.42
+		var at := clampf((i + rng.randf_range(-0.45, 0.45)) * 0.36, 0.0, long)
+		var point := path.sample_baked(at)
+		var ahead := (path.sample_baked(minf(at + 0.3, long)) - path.sample_baked(maxf(at - 0.3, 0.0))).normalized()
+		var across := Vector3(-ahead.y, ahead.x, 0.0)
+		var ends := smoothstep(0.0, 3.0, at) * smoothstep(0.0, 3.0, long - at)
+		point += across * ends * (0.52 * sin(at * 0.42) + 0.24 * sin(at * 0.97 + 1.3))
+		var big := i % 9 == 0
+		var stray := 0.05 if big else rng.randf() * rng.randf() * 0.62
+		point += across * stray * (1.0 if rng.randf() < 0.5 else -1.0)
+		point.z += rng.randf_range(-0.6, 0.3)
+		var scale_factor := rng.randf_range(0.80, 1.0) if big else rng.randf_range(0.18, 0.46)
 		if flowing:
-			scale_factor *= 1.65
+			scale_factor *= 1.25
 		trail.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * scale_factor), point))
 		trail.set_instance_color(i, Color.WHITE)
 		if flowing:
-			trail.set_instance_custom_data(i,Color(float(i%18)/18.0,0,0))
+			trail.set_instance_custom_data(i, Color(fposmod(at / 0.72, 18.0) / 18.0, 0, 0))
 	var mat := ShaderMaterial.new()
 	mat.shader = MOTE_SHADER
 	mat.set_shader_parameter("tint", color)
 	mat.set_shader_parameter("flowing", flowing)
+	mat.set_shader_parameter("drift", 0.16)
+	if flowing:
+		mat.set_shader_parameter("lean", 0.0)
 	var swarm := MultiMeshInstance3D.new()
 	swarm.multimesh = trail
 	swarm.material_override = mat
@@ -119,6 +140,14 @@ func ch(c: int, r: int) -> String:
 	if c < 0 or r < 0 or r >= _h or c >= _rows[r].length():
 		return "#"
 	return _rows[r][c]
+
+
+func cols() -> int:
+	return _w
+
+
+func rows() -> int:
+	return _h
 
 
 func solid(c: int, r: int) -> bool:
@@ -185,6 +214,40 @@ func ceiling_y(c: int, r: int) -> float:
 
 
 # ------------------------------------------------------------------ rock visuals
+
+## Tells the rock shader how far every spot of rock is from open cave, so big masses
+## sink into darkness and only their edges carry detail.
+func _map_mass() -> void:
+	const FINE := 3
+	var w := _w * FINE
+	var h := _h * FINE
+	var d := PackedFloat32Array()
+	d.resize(w * h)
+	for y in h:
+		for x in w:
+			d[y * w + x] = 99.0 if solid(floori(x / float(FINE)), floori(y / float(FINE))) else 0.0
+	var step := CELL / FINE
+	for back in [false, true]:  # two sweeps of a chamfer distance transform
+		var s := -1 if back else 1
+		for yy in h:
+			var y := h - 1 - yy if back else yy
+			for xx in w:
+				var x := w - 1 - xx if back else xx
+				var best := d[y * w + x]
+				if best == 0.0:
+					continue
+				for o: Vector2i in [Vector2i(-s, 0), Vector2i(0, -s), Vector2i(-s, -s), Vector2i(s, -s)]:
+					var q := Vector2i(x, y) + o
+					if q.x >= 0 and q.y >= 0 and q.x < w and q.y < h:
+						best = minf(best, d[q.y * w + q.x] + step * (1.0 if o.x == 0 or o.y == 0 else 1.414))
+				d[y * w + x] = best
+	var img := Image.create(w, h, false, Image.FORMAT_RF)
+	for y in h:
+		for x in w:
+			img.set_pixel(x, y, Color(minf(d[y * w + x], 12.0), 0.0, 0.0))
+	ROCK_MAT.set_shader_parameter("mass_map", ImageTexture.create_from_image(img))
+	ROCK_MAT.set_shader_parameter("mass_rect", Vector4(X0, Y_TOP, _w * CELL, _h * CELL))
+
 
 func _build_rocks(kind: String) -> void:
 	var used := PackedByteArray()
@@ -254,11 +317,16 @@ func _add_rock_rect(kind: String, c: int, r: int, cw: int, rh: int, idx: int) ->
 
 	if kind == "=":
 		var m := MeshInstance3D.new()
-		m.mesh = _smooth_slick_slab(sz, 500 + idx)
+		var open := [_side_open(c - 1, c - 1, r, r + rh - 1), _side_open(c + cw, c + cw, r, r + rh - 1), open_top, open_bottom]
+		var held := [not open[0] and not _same_neighbor(kind, c - 1, c - 1, r, r + rh - 1),
+			not open[1] and not _same_neighbor(kind, c + cw, c + cw, r, r + rh - 1),
+			not open[2] and not _same_neighbor(kind, c, c + cw - 1, r - 1, r - 1),
+			not open[3] and not _same_neighbor(kind, c, c + cw - 1, r + rh, r + rh)]
+		m.mesh = Flowstone.build(pos, sz, open, held,
+			range(cw).map(func(k: int) -> int: return _air_below(c + k, r + rh, 1)), X0 + c * CELL - pos.x, CELL)
 		m.material_override = _slick_material()
 		m.position = pos
 		add_child(m)
-		_decorate_slick_slab(m, sz, 500 + idx, open_top, open_bottom)
 		return
 
 	var rock := CaveRockScript.new()
@@ -267,15 +335,11 @@ func _add_rock_rect(kind: String, c: int, r: int, cw: int, rh: int, idx: int) ->
 	rock.position = pos
 	rock.rock_seed = 1000 + idx * 7
 	rock.moss = open_top and sz.x >= 2.0
-	var gap := _air_below(c, r + rh, cw)
-	rock.stalactites = clampi(int(cw / 4), 0, 4) if (open_bottom and gap >= 4) else 0
-	rock.stalactite_length = Vector2(0.6, minf(2.4, gap * CELL * 0.3))
 	rock.hanging_roots = clampi(int(cw / 2), 0, 6) if open_bottom else 0
 	add_child(rock)
 
 
 var _slick_mat: ShaderMaterial
-var _slick_shard_mat: StandardMaterial3D
 
 
 ## Slick crystal rock: dark, glassy, refractive mineral slab with internal Voronoi veins,
@@ -284,91 +348,14 @@ func _slick_material() -> ShaderMaterial:
 	if _slick_mat == null:
 		_slick_mat = ShaderMaterial.new()
 		_slick_mat.shader = SLICK_SHADER
+		_look_through.call_deferred()
 	return _slick_mat
 
 
-func _smooth_slick_slab(sz: Vector3, seed_val: int) -> ArrayMesh:
-	var box := BoxMesh.new()
-	box.size = sz
-	box.subdivide_width = clampi(int(sz.x / 0.8), 3, 28)
-	box.subdivide_height = clampi(int(sz.y / 0.8), 3, 28)
-	box.subdivide_depth = clampi(int(sz.z / 0.8), 3, 10)
-	var arrays := box.get_mesh_arrays()
-	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-	var idx_arr: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
-	var h := sz * 0.5
-	var r := minf(0.55, minf(sz.x, minf(sz.y, sz.z)) * 0.34)
-	var inner := h - Vector3(r, r, r)
-	var noise := FastNoiseLite.new()
-	noise.seed = seed_val
-	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	noise.frequency = 0.28
-	var rounded_n := PackedVector3Array()
-	rounded_n.resize(verts.size())
-	for i in verts.size():
-		var v := verts[i]
-		var cl := v.clamp(-inner, inner)
-		var dv := v - cl
-		var n := dv.normalized() if dv.length_squared() > 0.000001 else Vector3.UP
-		v = cl + n * r
-		rounded_n[i] = n
-		var off_track := smoothstep(1.05, 2.2, absf(v.z))
-		var und := noise.get_noise_3d(v.x, v.y, v.z) * 0.16 * lerpf(0.2, 1.0, off_track)
-		if n.y > 0.6 and off_track < 0.2:
-			und = 0.0
-		verts[i] = v + n * und
-	# Weld smooth normals across box face seams so Voronoi shader facets control shading cleanly.
-	var normals := PackedVector3Array()
-	normals.resize(verts.size())
-	for t in range(0, idx_arr.size(), 3):
-		var ia := idx_arr[t]
-		var ib := idx_arr[t + 1]
-		var ic := idx_arr[t + 2]
-		var fn := (verts[ib] - verts[ia]).cross(verts[ic] - verts[ia])
-		normals[ia] += fn; normals[ib] += fn; normals[ic] += fn
-	var weld := {}
-	for i in verts.size():
-		var key := Vector3i((verts[i] * 256.0).round())
-		weld[key] = weld.get(key, Vector3.ZERO) + normals[i] * (1.0 if normals[i].dot(rounded_n[i]) >= 0.0 else -1.0)
-	for i in verts.size():
-		var wn: Vector3 = weld[Vector3i((verts[i] * 256.0).round())]
-		normals[i] = wn.normalized() if wn.length_squared() > 0.0 else rounded_n[i]
-	arrays[Mesh.ARRAY_VERTEX] = verts
-	arrays[Mesh.ARRAY_NORMAL] = normals
-	arrays[Mesh.ARRAY_TANGENT] = null
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	return mesh
-
-
-## Decorative translucent ice-crystal prisms sprouting along the back edges of slick walls (strictly z < -1.3).
-func _decorate_slick_slab(parent_mesh: MeshInstance3D, sz: Vector3, seed_val: int, open_top: bool, open_bottom: bool) -> void:
-	if _slick_shard_mat == null:
-		_slick_shard_mat = FX.crystal_material(Color(0.32, 0.90, 1.08), 0.36, 0.88)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_val * 13
-	var count := clampi(int((sz.x + sz.y) * 0.45), 2, 10)
-	for i in count:
-		var rad := rng.randf_range(0.12, 0.26)
-		var hgt := rng.randf_range(0.45, 1.15)
-		var sh := MeshInstance3D.new()
-		sh.mesh = FX.crystal_prism(rad, hgt)
-		sh.material_override = _slick_shard_mat
-		sh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var z_off := rng.randf_range(-2.3, -1.35)
-		if sz.y >= sz.x:
-			var side := -1.0 if rng.randf() < 0.5 else 1.0
-			sh.position = Vector3(side * (sz.x * 0.5 - 0.15), rng.randf_range(-sz.y * 0.42, sz.y * 0.42), z_off)
-			sh.rotation = Vector3(rng.randf_range(-0.2, 0.2), rng.randf_range(0, TAU), -side * rng.randf_range(0.95, 1.35))
-		elif open_top:
-			sh.position = Vector3(rng.randf_range(-sz.x * 0.42, sz.x * 0.42), sz.y * 0.5 - 0.12, z_off)
-			sh.rotation = Vector3(rng.randf_range(-0.25, 0.25), rng.randf_range(0, TAU), rng.randf_range(-0.35, 0.35))
-		elif open_bottom:
-			sh.position = Vector3(rng.randf_range(-sz.x * 0.42, sz.x * 0.42), -sz.y * 0.5 + 0.12, z_off)
-			sh.rotation = Vector3(PI + rng.randf_range(-0.25, 0.25), rng.randf_range(0, TAU), rng.randf_range(-0.35, 0.35))
-		else:
-			continue
-		parent_mesh.add_child(sh)
+func _look_through() -> void:
+	var view := get_tree().get_first_node_in_group("cave_backdrop") if is_inside_tree() else null
+	if view:
+		view.lend(_slick_mat)
 
 
 ## Smallest clear height (in cells) under a row segment.
@@ -391,10 +378,18 @@ const CORNER: Array[Vector2i] = [Vector2i(0, 0), Vector2i(1, 0), Vector2i(1, 1),
 
 func _build_slopes() -> void:
 	var n := 0
+	var done := {}
 	for r in _h:
 		for c in _w:
 			var cut := cut_corner(c, r)
-			if cut >= 0:
+			if cut >= 0 and not done.has(Vector2i(c, r)):
+				# A flight of slope cells held by rock on its inner side is one long ramp.
+				var run := _slope_run(c, r, cut)
+				if _ramp_held(run, cut):
+					for at in run:
+						done[at] = true
+					_add_ramp(run, cut)
+					continue
 				_add_slope_rock(c, r, cut, n)
 				n += 1
 
@@ -403,6 +398,118 @@ func _build_slopes() -> void:
 func _neighbor_full(c: int, r: int, side: int) -> bool:
 	var nb := Vector2i(c, r) + SIDE_STEP[side]
 	return side_full(nb.x, nb.y, (side + 2) % 4)
+
+
+## All slope cells of one diagonal through (c, r), from the foot (canonically) to the crest.
+func _slope_run(c: int, r: int, cut: int) -> Array[Vector2i]:
+	var up := Vector2i(-1 if cut == 1 or cut == 2 else 1, 1 if cut == 2 or cut == 3 else -1)
+	var at := Vector2i(c, r)
+	while cut_corner(at.x - up.x, at.y - up.y) == cut:
+		at -= up
+	var run: Array[Vector2i] = []
+	while cut_corner(at.x, at.y) == cut:
+		run.append(at)
+		at += up
+	return run
+
+
+func _ramp_held(run: Array[Vector2i], cut: int) -> bool:
+	for at in run:
+		if not _neighbor_full(at.x, at.y, 3 if cut == 1 or cut == 2 else 1) or not _neighbor_full(at.x, at.y, 0 if cut == 2 or cut == 3 else 2):
+			return false
+	return true
+
+
+## One ramp in one piece. Canonically it climbs to the right along y = x; its skin runs from
+## the back over the path and round the front edge, and then sinks behind the face of the rock
+## that holds it, so no edge of it is ever seen.
+func _add_ramp(run: Array[Vector2i], cut: int) -> void:
+	var flip_x := cut == 1 or cut == 2
+	var flip_y := cut == 2 or cut == 3
+	var long := run.size() * CELL
+	var foot := Vector2(X0 + (run[0].x + (1 if flip_x else 0)) * CELL, Y_TOP - (run[0].y + (0 if flip_y else 1)) * CELL)
+	var way := Vector3(-1.0 if flip_x else 1.0, -1.0 if flip_y else 1.0, 1.0)
+	var noise := FastNoiseLite.new()
+	noise.seed = 7000
+	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	noise.frequency = 0.22
+	noise.fractal_octaves = 3
+	var hd := ROCK_DEPTH * 0.5
+	var rad := 0.6
+	var knee := 0.5
+	# Across: how far in under the surface, z, and the way the skin faces there.
+	var across: Array = []
+	for k in 9:
+		across.append([lerpf(3.0, rad, k / 8.0), hd + 0.22, 0.0])
+	for k in range(1, 6):
+		var a := PI * 0.5 * k / 6.0
+		across.append([rad * (1.0 - sin(a)), hd + 0.22 - rad * (1.0 - cos(a)), a / (PI * 0.5)])
+	for k in 13:
+		across.append([0.0, lerpf(hd + 0.22 - rad, -hd, k / 12.0), 1.0])
+	var inward := Vector3(0.7071, -0.7071, 0.0)
+	# At a free corner there is no ground to run out over: the skin goes on round the corner and
+	# down the side of the rock below.
+	var free := not solid(run[0].x - int(way.x), run[0].y + int(way.y))
+	var from := -1.5 if free else -1.2
+	var n_long := int((long + 1.2 - from) / 0.30)
+	var verts := PackedVector3Array()
+	for i in n_long + 1:
+		var x := lerpf(from, long + 1.2, float(i) / n_long)
+		var y := maxf(x, -0.10)
+		if x > long + knee:
+			y = long
+		elif x > long - knee:
+			y = long - pow(long + knee - x, 2.0) / (4.0 * knee)
+		y -= 0.10 * smoothstep(long + 0.2, long + 0.9, x)
+		var ends := maxf(smoothstep(-0.7, -1.4, x) if free else smoothstep(0.1, -0.9, x), smoothstep(long + 0.2, long + 1.1, x))
+		var along := x
+		if free and x < knee:
+			inward = Vector3(1.0, 0.0, 0.0).slerp(Vector3(0.7071, -0.7071, 0.0), smoothstep(-knee, knee, x))
+			y = x
+			along = -0.05 + 0.14 * smoothstep(-0.7, -1.4, x)
+			if x > -knee:  # round the corner
+				along = lerpf(-0.05, knee, pow((x + knee) / (2.0 * knee), 2.0))
+		else:
+			inward = Vector3(0.7071, -0.7071, 0.0)
+		for a: Array in across:
+			var p: Vector3 = Vector3(along, y, a[1]) + inward * float(a[0])
+			var w := Vector3(foot.x + p.x * way.x, foot.y + p.y * way.y, p.z)
+			var off := smoothstep(1.0, 2.2, absf(p.z))
+			var rough := noise.get_noise_3d(w.x, w.y, w.z) * 0.75 + noise.get_noise_3d(w.x * 2.7 + 41.0, w.y * 2.7, w.z * 2.7) * 0.25
+			var faces: Vector3 = (Vector3(0, 0, 1) * (1.0 - float(a[2])) - inward * float(a[2])).normalized()
+			p += faces * rough * lerpf(0.014, 0.62, off)
+			if a[2] > 0.5:  # in front of the path the edge only ever crumbles down
+				p += inward * off * absf(noise.get_noise_2d(w.x * 1.7, w.y * 1.7)) * 0.55
+			# Under the rock at both ends and further in, along a ragged line.
+			var sink := clampf(ends + smoothstep(1.5, 2.6, a[0] + rough * 1.6), 0.0, 1.0)
+			p.z -= sink * 1.5 * smoothstep(0.8, 2.4, p.z)
+			verts.append(p * way)
+	var ni := across.size()
+	var normals := PackedVector3Array()
+	var index := PackedInt32Array()
+	var turned := -1.0 if flip_x != flip_y else 1.0
+	for i in n_long + 1:
+		for j in ni:
+			var du := verts[mini(i + 1, n_long) * ni + j] - verts[maxi(i - 1, 0) * ni + j]
+			var dv := verts[i * ni + mini(j + 1, ni - 1)] - verts[i * ni + maxi(j - 1, 0)]
+			normals.append((du.cross(dv) * turned).normalized())
+			if i < n_long and j < ni - 1:
+				var v := i * ni + j
+				for t: Array in [[v, v + ni, v + 1], [v + 1, v + ni, v + ni + 1]]:
+					index.append_array(PackedInt32Array(t if turned < 0.0 else [t[0], t[2], t[1]]))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_INDEX] = index
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var mi := MeshInstance3D.new()
+	mi.name = "Ramp_%d_%d" % [run[0].x, run[0].y]
+	mi.mesh = mesh
+	mi.material_override = ROCK_MAT
+	mi.position = Vector3(foot.x, foot.y, 0.0)
+	add_child(mi)
 
 
 ## A sculpted rock wedge for one slope cell. Built as the canonical floor ramp "/"
@@ -647,91 +754,107 @@ func _add_static(node_name: String, faces: PackedVector3Array, group: String) ->
 # ------------------------------------------------------------------ props
 
 # Each marker stands on a solid landing, one row above its supporting cell.
+# Every stem is [direction in degrees, colour of the firefly or heart it leads to].
 const WAYPOSTS := {
-	Vector2i(62,38): "← 小浪　↖ 燈芯　阿藤 →",
-	Vector2i(51,38): "燈芯 ↗",
-	Vector2i(68,46): "↙ 地脈之心",
+	Vector2i(62,38): [[180.0, "63ebff"], [135.0, "ffdb85"], [0.0, "ca9aff"]],
+	Vector2i(51,38): [[45.0, "ffdb85"]],
+	Vector2i(68,46): [[225.0, "ffb454"]],
 }
 
 
+## Way-finders: a tuft whose stems each lean toward a place worth going to and end in a bud
+## of that place's colour. Pollen drifts off the bud, the same way.
 func _build_wayposts() -> void:
-	var stone := StandardMaterial3D.new()
-	stone.albedo_color = Color("243442")
-	var trim := StandardMaterial3D.new()
-	trim.albedo_color = Color("b18750")
-	trim.metallic = 0.45
-	trim.emission_enabled = true
-	trim.emission = Color("674624")
+	var bark := Sculpt.bark({"stone_light": Color("4f7a66"), "moss": 0.9})
+	var leaf := flora_mat(Color(0.05, 0.17, 0.12), 0.18)
 	for cell: Vector2i in WAYPOSTS:
 		var post := Node3D.new()
-		post.position = cell_center(cell.x,cell.y) + Vector3(0,-CELL*0.5,-0.85)
+		post.position = cell_center(cell.x, cell.y) + Vector3(0, -CELL * 0.5, -1.0)
 		_add(post)
-		var label := Label3D.new()
-		label.text = WAYPOSTS[cell]
-		label.font_size = 48
-		label.pixel_size = 0.012
-		label.modulate = Color("ffdfa0")
-		label.outline_size = 5
-		label.position = Vector3(0,1.52,0.25)
-		post.add_child(label)
-		var w := label.text.length() * 0.59 + 0.48
-		for part in [[0.32,1.55,0.3,0.59,stone],[0.87,0.44,0.64,0.15,stone],
-				[w,1.06,0.34,1.52,trim],[w-0.12,0.92,0.44,1.52,stone]]:
-			var piece := MeshInstance3D.new()
-			var box := BoxMesh.new()
-			box.size = Vector3(part[0],part[1],part[2])
-			piece.mesh = box
-			piece.position.y = part[3]
-			piece.material_override = part[4]
-			post.add_child(piece)
+		for k in 7:
+			var a := k * TAU / 7.0 + 0.4
+			var blade := Sculpt.part(post, Sculpt.petal(0.75 + 0.2 * (k % 3), 0.20, 0.10, 0.03, k), leaf, Vector3(0, 0.02, 0))
+			blade.basis = Basis(Vector3.UP, a) * Basis(Vector3.RIGHT, 0.75 + 0.2 * (k % 2))
+		var stems: Array = WAYPOSTS[cell]
+		for i in stems.size():
+			var tint := Color(String(stems[i][1]))
+			var way := Vector3.RIGHT.rotated(Vector3.BACK, deg_to_rad(stems[i][0]))
+			var tall := 1.35 + 0.25 * (i % 2)
+			var tip := Vector3(way.x * 1.75, tall + way.y * 1.05, 0.25 + 0.1 * i)
+			var bow: Array[Vector3] = [Vector3(0.10 * (i - 1), 0.0, 0.0), Vector3(way.x * 0.10, tall * 0.55, 0.05 * i), Vector3(way.x * 0.55, tall + 0.12, 0.12),
+				Vector3(way.x * 1.20, tall + 0.10 + way.y * 0.55, 0.2), tip]
+			var girth: Array[float] = [0.085, 0.06, 0.045, 0.035, 0.05]
+			Sculpt.part(post, Sculpt.tube(bow, girth, cell.x + i, 8, 0.10), bark)
+			var bud := SphereMesh.new()
+			bud.radius = 0.19
+			bud.height = 0.50
+			var heart := Sculpt.part(post, bud, Sculpt.lit(tint * tint, 0.9, 0.05, 0.8), tip + way * 0.16)
+			heart.rotation.z = deg_to_rad(float(stems[i][0]) - 90.0)
+			for k in 4:  # the calyx it sits in
+				var cup := Sculpt.part(post, Sculpt.petal(0.24, 0.12, 0.10, 0.03, k), leaf, tip - way * 0.14)
+				cup.basis = Basis(Vector3.BACK, deg_to_rad(float(stems[i][0]) - 90.0)) * Basis(Vector3.UP, k * TAU / 4.0) * Basis(Vector3.RIGHT, 0.55)
+			var halo := Sculpt.halo(post, tip + way * 0.16, 1.9, Color(tint * tint, 0.55))
+			(halo.material_override as ShaderMaterial).set_shader_parameter("lean", 0.0)
+			post.add_child(_pollen_stream(tip + way * 0.25, way, tint))
+
+
+func _pollen_stream(from: Vector3, way: Vector3, tint: Color) -> CPUParticles3D:
+	var stream := CPUParticles3D.new()
+	stream.position = from
+	stream.amount = 9
+	stream.lifetime = 3.0
+	stream.preprocess = 3.0
+	stream.direction = way
+	stream.spread = 9.0
+	stream.gravity = Vector3.ZERO
+	stream.initial_velocity_min = 0.7
+	stream.initial_velocity_max = 1.15
+	stream.scale_amount_min = 0.12
+	stream.scale_amount_max = 0.24
+	var fade := Curve.new()
+	fade.add_point(Vector2(0.0, 0.0))
+	fade.add_point(Vector2(0.15, 1.0))
+	fade.add_point(Vector2(1.0, 0.0))
+	stream.scale_amount_curve = fade
+	var mote := ShaderMaterial.new()
+	mote.shader = preload("res://shaders/soft_mote.gdshader")
+	mote.set_shader_parameter("tint", Color(tint * tint, 0.95))
+	mote.set_shader_parameter("lean", 0.1)
+	var dot := QuadMesh.new()
+	dot.material = mote
+	stream.mesh = dot
+	stream.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return stream
+
 
 const RELICS := {
-	"1": {"id": "ceiling", "title": "倒 掛 黏 附",
-		"sub": "「當大地被深淵與荊棘吞沒，真正的行者學會向著穹頂行走。」\n黏液變得更濃稠：現在連天花板也能倒掛爬行", "color": Color(0.78, 0.48, 1.45)},
-	"2": {"id": "elastic", "title": "彈 性 身 軀",
-		"sub": "彈性型態（按 2 切換）：撞到東西會彈開；按住空白鍵貼上表面蓄力、放開彈射", "color": Color(0.35, 1.4, 1.55)},
-	"3": {"id": "assimilate", "title": "同 化",
-		"sub": "「欲驅散長夜，必先將星芒納入體內，親手消融阻擋前路的濁影。」\n靠近發光結晶或暗影膜按 J 吸收：結晶讓你發光，暗影膜會被溶解", "color": Color(1.4, 1.25, 0.55)},
+	"1": {"id": "ceiling", "color": Color(0.78, 0.48, 1.45)},
+	"2": {"id": "elastic", "color": Color(0.35, 1.4, 1.55)},
+	"3": {"id": "assimilate", "color": Color(1.4, 1.25, 0.55)},
 }
 
-# Several tablets share a biome. Use the stone's cell for each keeper's message.
-const SPRING_NOTES := {
-	Vector2i(68,38): "「以前，泉口能聽見三種聲音。西邊的槳，北邊的鐘，東邊的鼓。\n每響起一聲，井底就會回應一下。」",
-	Vector2i(60,46): "「閘門只聽得懂泉螢的聲音。帶牠們回來，三條支流就又能流進這口井。」",
-	Vector2i(59,62): "「地脈之心睡前請我答應牠一件事。\n『要是孩子們回來了，記得叫醒我。』」",
-	Vector2i(72,62): "「我在井底數過三十六顆光點。每找回十二顆，胸口就多一聲心跳。」",
-	Vector2i(56,10): "「敲三下，等一等。要是還有第四聲，\n那就是燈芯在東邊的鐘樓回答你。」",
-	Vector2i(41,20): "「井裡的燈每熄一盞，燈芯就把自己的火分出去一點。\n最後兩盞，我替牠藏在這裡了。」",
-	Vector2i(78,12): "「當年提燈人爬左井上班，從右井滑回家。\n燈芯會替最後離開的人開閘。」",
-	Vector2i(44,38): "「渡船還會來的。等它靠岸，或用觸手抓住頭頂的石梁。」",
-	Vector2i(8,45): "「最後一班船，小浪沒上去。牠說，還有一滴水不會游泳。」",
-	Vector2i(32,53): "「船沉的時候，小浪把兩盞舷燈繫在一起。\n一盞照水底，一盞照回去的路。」",
-	Vector2i(80,38): "「阿藤把菇傘當鼓。踩第一下，往上跳。\n踩第二下，伸手抓緊棘床上方的石頂。」",
-	Vector2i(110,39): "「我倒掛著數經過的人。最後一個人走了好久，\n東邊的鼓還在響。原來是我自己的心跳。」",
-	Vector2i(108,54): "「我把兩粒發光的種子埋在河床下。\n水回來的那一天，牠們會長成一對傘。」",
-}
-
-
-const LORE_BY_ZONE := {
-	"crossroads": "「最初的一滴靈液自泉眼甦醒，\n循著殘存的微光，傾聽地脈失落的低語。」",
-	"grotto": "「地脈塌陷之日，清泉倒灌成湖；\n先民將彈躍的技藝留在水岸盡頭，靜候後來者。」",
-	"ruins": "「斷裂的石柱曾是通往地表的長階，\n如今只剩水波與螢火，替舊日渡口守夜。」",
-	"amber_wells": "「琥珀色的砂岩封存著地底最後的暖意，\n踏過易碎的晶橋時，切莫回頭張望。」",
-	"prism": "「工匠以琉璃築起迷宮，試圖折射星穹之光，\n卻在長夜降臨時，將自己也鎖進了萬花筒中。」",
-	"star_dome": "「守望者曾在最高處的觀測台仰望岩頂微星，\n記錄每一顆墜向深淵的靈光迴響。」",
-	"spire": "「越接近尖塔之巔，靈氣便凝結成冰冷光滑的晶壁；\n唯有學會同化萬物者，方能帶走塔頂的火種。」",
-	"frost_tower": "「折返四重的霜晶高塔上不留一絲塵埃，\n那是先民鍛鍊身法、觸碰天穹的試煉場。」",
-	"fungal": "「紫霧滲入深谷後，溫馴的巨菇仍記得托起旅人，\n而狂亂滋長的紅棘則在暗處守著舊傷。」",
-	"spore_shaft": "「深達百尺的巨菇豎井直通地底暗河，\n順著孢子飄落的方向，便能聽見地心的脈搏。」",
-	"conduit": "「古老的晶軌與水渠曾將光脈輸送至四方，\n如今樞紐沉寂，只餘浮石依循舊律往復。」",
-	"rail_depths": "「在無人駕駛的浮空晶軌間躍遷，\n下方幽藍的暗湖正映照著歸途。」",
-	"abyss": "「沉鬱暗影自裂隙湧出，吞沒了光與姓名；\n唯有懷抱微光前來者，能看清石上的刻痕。」",
-	"void_sanctum": "「萬千靈光終將匯歸地脈之心。\n當失落的迴響重聚，長夜亦將化作群星。」",
+# What each stone of the big cave tells, in Glyphs pictures. Colours name the fireflies:
+# 63ebff the boats' (west), ffdb85 the lamp's (north), ca9aff the mushrooms' (east).
+const TABLETS := {
+	Vector2i(68,38): ["@boat#63ebff", "@lamp#ffdb85", "@drum#ca9aff", ">", "@heart#ffb454"],
+	Vector2i(60,46): ["@firefly", ">", "@gate", ">", "@wave"],
+	Vector2i(59,62): ["@firefly#63ebff", "@firefly#ffdb85", "@firefly#ca9aff", ">", "@heart#ffb454"],
+	Vector2i(72,62): ["=12", "@orb", ">", "@life"],
+	Vector2i(56,10): ["@bell", "@bell", "@bell", ">", "@lamp#ffdb85"],
+	Vector2i(41,20): ["@firefly#ffdb85", ">", "@lamp", "@orb", "@orb"],
+	Vector2i(78,12): ["up", "@lamp#ffdb85", ">", "@gate", "down"],
+	Vector2i(44,38): ["@boat", ">", "@grip"],
+	Vector2i(8,45): ["@boat", ">", "@drop", "@firefly#63ebff"],
+	Vector2i(32,53): ["@boat", ">", "down", "@orb", "@orb"],
+	Vector2i(80,38): ["@drum", "up", ">", "@grip", "@ceiling"],
+	Vector2i(110,39): ["@firefly#ca9aff", "@ceiling", ">", "@life"],
+	Vector2i(108,54): ["@seed", "@seed", ">", "@orb", "@orb"],
 }
 
 
 func _build_props() -> void:
 	var done := {}
+	var in_stage := map_path.contains("/stage_")
 	for r in _h:
 		for c in _w:
 			var k := ch(c, r)
@@ -772,7 +895,7 @@ func _build_props() -> void:
 					var gc := GlowCrystal.new()
 					gc.position = Vector3(p.x, floor_y(c, r), -0.9)
 					var zid_c := String(zone.id)
-					gc.crystal_color = Color(0.78, 0.50, 1.05) if (zid_c == "fungal" or zid_c == "spore_shaft" or zid_c == "void_sanctum") else Color(0.35, 0.85, 1.0)
+					gc.crystal_color = Color(0.78, 0.50, 1.05) if (zid_c == "fungal" or zid_c == "spore_shaft" or zid_c == "void_sanctum") else (Color(1.05, 0.66, 0.26) if zid_c == "amber_wells" else Color(0.35, 0.85, 1.0))
 					gc.crystal_seed = c * 31 + r
 					gc.crystal_scale = 1.0 + float((c + r) % 3) * 0.15
 					gc.add_to_group("absorbable")
@@ -792,8 +915,6 @@ func _build_props() -> void:
 					var sh := RelicShrine.new()
 					sh.name = "Relic_%s" % spec.id
 					sh.ability_id = spec.id
-					sh.title = spec.title
-					sh.subtitle = spec.sub
 					sh.relic_color = spec.color
 					sh.position = Vector3(p.x, floor_y(c, r), 0.0)
 					_add(sh)
@@ -851,34 +972,69 @@ func _build_props() -> void:
 					var cp := CrumblePlatform.new()
 					var span_w := (c1 - c + 1) * CELL - 0.16
 					cp.size = Vector3(maxf(span_w, 1.8), 0.88, 3.6)
+					if in_stage:
+						cp.lip = 0.55
+						cp.crumble_delay = 0.95
 					var zid_p := String(zone.id)
 					cp.platform_color = Color(0.95, 0.72, 0.32) if zid_p == "amber_wells" else (Color(0.72, 0.48, 1.0) if (zid_p == "fungal" or zid_p == "spore_shaft") else Color(0.36, 0.88, 1.02))
 					cp.position = Vector3((cell_center(c, r).x + cell_center(c1, r).x) * 0.5, Y_TOP - r * CELL - 0.45, 0.0)
+					# An end that no rock holds is carried by roots let down from the roof.
+					if not solid(c - 1, r) and not is_slope(c - 1, r):
+						cp.hang_left = clampf(ceiling_y(c, r) - cp.position.y, 0.0, 16.0)
+					if not solid(c1 + 1, r) and not is_slope(c1 + 1, r):
+						cp.hang_right = clampf(ceiling_y(c1, r) - cp.position.y, 0.0, 16.0)
 					_add(cp)
 				"-":
 					var mp_h := MovingPlatform.new()
 					mp_h.size = Vector3(4.4, 1.0, 3.8)
-					mp_h.travel.x = 6.8 if map_path == "res://levels/cave_map.txt" else 5.2
-					mp_h.phase_offset = float((c * 3 + r) % 6) * 1.05
 					mp_h.position = p
+					if in_stage:
+						# In a stage the ferry crosses the whole gap it is drawn in, flush
+						# with the banks.
+						var c0 := c
+						var c1 := c
+						while not solid(c0 - 1, r):
+							c0 -= 1
+						while not solid(c1 + 1, r):
+							c1 += 1
+						mp_h.position = Vector3(X0 + (c0 + c1 + 1) * 0.5 * CELL, p.y + CELL * 0.5 - mp_h.size.y * 0.5, 0.0)
+						mp_h.travel.x = ((c1 - c0 + 1) * CELL - mp_h.size.x) * 0.5 - 0.2
+						mp_h.speed = 4.0 / mp_h.travel.x
+						mp_h.phase_offset = -PI * 0.5
+					else:
+						mp_h.travel.x = 6.8 if map_path == "res://levels/cave_map.txt" else 5.2
+						mp_h.phase_offset = float((c * 3 + r) % 6) * 1.05
+					mp_h.hang = minf(ceiling_y(c, r) - mp_h.position.y - 0.35, 12.0)
 					_add(mp_h)
 				"|":
 					var mp_v := MovingPlatform.new()
 					mp_v.size = Vector3(4.2, 1.0, 3.8)
-					var lift := map_path == "res://levels/cave_map.txt"
-					mp_v.travel = Vector3(0.0, 22.75 if lift else 5.6, 0.0)
-					mp_v.speed = 0.39 if lift else 0.84
-					mp_v.phase_offset = -PI * 0.5 if lift else float((c + r * 3) % 6) * 1.05
 					mp_v.position = p
+					var top := ceiling_y(c, r)
+					if in_stage:
+						# A run of | is the ride: the slab's top stops flush with the bottom
+						# of the run's first and last cell.
+						var r1 := r
+						while ch(c, r1 + 1) == "|":
+							r1 += 1
+							done[Vector2i(c, r1)] = true
+						mp_v.travel = Vector3(0.0, (r1 - r) * CELL * 0.5, 0.0)
+						mp_v.position = Vector3(p.x, Y_TOP - ((r + r1) * 0.5 + 1.0) * CELL - mp_v.size.y * 0.5, 0.0)
+						mp_v.waits = true
+					else:
+						var lift := map_path == "res://levels/cave_map.txt"
+						mp_v.travel = Vector3(0.0, 22.75 if lift else 5.6, 0.0)
+						mp_v.speed = 0.39 if lift else 0.84
+						mp_v.phase_offset = -PI * 0.5 if lift else float((c + r * 3) % 6) * 1.05
+					mp_v.hang = top - mp_v.position.y + 0.3
 					_add(mp_v)
 				"t":
 					var tab := LoreTablet.new()
 					var zid_t := String(zone.id)
 					tab.tablet_id = "lore_%s_%d_%d" % [zid_t, c, r]
 					tab.name = tab.tablet_id
-					tab.lore_text = String(LORE_BY_ZONE.get(zid_t, LORE_BY_ZONE["crossroads"]))
-					if map_path == "res://levels/cave_map.txt":
-						tab.lore_text = SPRING_NOTES.get(Vector2i(c, r), tab.lore_text)
+					if map_path == "res://levels/cave_map.txt" and TABLETS.has(Vector2i(c, r)):
+						tab.pictures = TABLETS[Vector2i(c, r)]
 					var mcol: Color = zone.map_color
 					tab.rune_color = mcol.lightened(0.38)
 					tab.position = Vector3(p.x, floor_y(c, r), 0.0)
@@ -905,7 +1061,7 @@ func _build_props() -> void:
 				"T":
 					var chest := TreasureChest.new()
 					chest.name = "TreasureChest"
-					chest.position = Vector3(p.x, floor_y(c, r), -0.3)
+					chest.position = Vector3(p.x, floor_y(c, r), -0.9)
 					_add(chest)
 				"X":
 					var portal := ExitPortal.new()
@@ -963,6 +1119,7 @@ func _add_water(c: int, r: int, done: Dictionary) -> void:
 	wp.add_to_group("water_pool")
 	wp.size = Vector3(x1 - x0, y_top - y_bot, 4.6)
 	wp.position = Vector3((x0 + x1) * 0.5, (y_top + y_bot) * 0.5, 0.0)
+	wp.lilies = String(WorldZone.zone_at(wp.position).id) in ["grotto", "ruins", "crossroads", "fungal", "spore_shaft"] and is_air((c + c1) / 2, r - 1)
 	_add(wp)
 
 
@@ -1107,11 +1264,7 @@ func _decorate() -> void:
 	var strand_mesh := _curved_root_mesh(0.030, 0.010, 0.08)
 	_multimesh(strand_mesh, moss_mat, strands, [])
 	var root_mesh := _curved_root_mesh(0.042, 0.010, 0.12)
-	var root_mat := StandardMaterial3D.new()
-	root_mat.albedo_color = Color(0.075, 0.115, 0.13)
-	root_mat.roughness = 0.92
-	root_mat.rim_enabled = true
-	root_mat.rim = 0.45
+	var root_mat := flora_mat(Color(0.030, 0.045, 0.048), 0.1, 0.5, 0.25)
 	_multimesh(root_mesh, root_mat, roots, [])
 	# Glowing bulbs on some root tips.
 	var bulbs: Array[Transform3D] = []
@@ -1124,47 +1277,52 @@ func _decorate() -> void:
 	bulb.height = 2.0
 	bulb.radial_segments = 8
 	bulb.rings = 4
-	var bulb_mat := StandardMaterial3D.new()
-	bulb_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	bulb_mat.albedo_color = Color(0.55, 1.3, 1.25)
+	var bulb_mat := flora_mat(Color(0.45, 0.95, 0.90), 1.1, 0.3, 0.8)
 	_multimesh(bulb, bulb_mat, bulbs, [])
 
 
-func _moss_material() -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(0.09, 0.25, 0.24)
-	m.roughness = 0.92
-	m.emission_enabled = true
-	m.emission = Color(0.14, 0.46, 0.42)
-	m.emission_energy_multiplier = 0.20
-	m.rim_enabled = true
-	m.rim = 0.65
-	m.rim_tint = 0.35
-	m.backlight_enabled = true
-	m.backlight = Color(0.18, 0.46, 0.42)
+const FLORA := preload("res://shaders/flora.gdshader")
+
+
+static func flora_mat(tint: Color, glow := 0.0, lean := 0.45, dark := 0.35) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = FLORA
+	m.set_shader_parameter("tint", Vector3(tint.r, tint.g, tint.b))
+	m.set_shader_parameter("glow", glow)
+	m.set_shader_parameter("lean", lean)
+	m.set_shader_parameter("dark", dark)
 	return m
+
+
+func _moss_material() -> ShaderMaterial:
+	return flora_mat(Color(0.050, 0.150, 0.110), 0.25, 0.4, 0.3)
 
 
 ## Gracefully curving, tapering hanging root / moss strand (extends from y = 0 down to y = -1).
 func _curved_root_mesh(r_top: float, r_bot: float, curve_x: float) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var segs := 6
-	for i in segs:
-		var t0 := float(i) / float(segs)
-		var t1 := float(i + 1) / float(segs)
-		var x0 := sin(t0 * PI * 0.85) * curve_x * 0.6 + t0 * t0 * curve_x
-		var x1 := sin(t1 * PI * 0.85) * curve_x * 0.6 + t1 * t1 * curve_x
-		var w0 := lerpf(r_top, r_bot, t0)
-		var w1 := lerpf(r_top, r_bot, t1)
-		st.set_normal(Vector3(0, 0, 1))
-		st.add_vertex(Vector3(x0 - w0, -t0, 0.0))
-		st.add_vertex(Vector3(x0 + w0, -t0, 0.0))
-		st.add_vertex(Vector3(x1 + w1, -t1, 0.0))
-		st.add_vertex(Vector3(x0 - w0, -t0, 0.0))
-		st.add_vertex(Vector3(x1 + w1, -t1, 0.0))
-		st.add_vertex(Vector3(x1 - w1, -t1, 0.0))
-	st.generate_normals()
+	var at := func(t: float) -> Vector3:
+		return Vector3(sin(t * PI * 0.85) * curve_x * 0.6 + t * t * curve_x + sin(t * 9.0) * 0.022, -t, 0.0)
+	var strip := func(p: Array[Vector3], w0: float, w1: float) -> void:
+		for i in p.size() - 1:
+			var a := Vector3(lerpf(w0, w1, i / (p.size() - 1.0)), 0, 0)
+			var b := Vector3(lerpf(w0, w1, (i + 1) / (p.size() - 1.0)), 0, 0)
+			for v: Vector3 in [p[i] - a, p[i] + a, p[i + 1] + b, p[i] - a, p[i + 1] + b, p[i + 1] - b]:
+				st.set_normal(Vector3(0, 0, 1))
+				st.add_vertex(v)
+	var main: Array[Vector3] = []
+	for i in 13:
+		main.append(at.call(i / 12.0))
+	strip.call(main, r_top, r_bot * 0.4)
+	for k in 5:  # finer rootlets part from it on both sides
+		var t := 0.14 + k * 0.15
+		var side := 1.0 if k % 2 == 0 else -1.0
+		var twig: Array[Vector3] = []
+		for i in 5:
+			var s := i / 4.0
+			twig.append((at.call(t) as Vector3) + Vector3(side * sin(s * 1.9) * (0.17 - t * 0.09), -s * (0.26 - t * 0.12), 0.0))
+		strip.call(twig, lerpf(r_top, r_bot, t) * 0.55, 0.002)
 	return st.commit()
 
 
@@ -1180,33 +1338,39 @@ func _clump(out: Array[Transform3D], glow: Array[float], rng: RandomNumberGenera
 		glow.append(lit)
 
 
-## One fern frond: a tapering strip that arcs over. UV.y = 1 at the root, 0 at the tip
-## (what the grass shader expects for sway and colour).
+## One fern frond: an arching midrib with a row of narrow leaflets down each side, like the
+## painted ferns. UV.y = 1 at the root, 0 at the tip (what the grass shader expects).
 func _frond_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var segs := 6
-	var pts: Array[Vector3] = []
-	var widths: Array[float] = []
-	for i in segs + 1:
-		var t := float(i) / segs
-		var ang := t * 1.25
-		pts.append(Vector3(0.0, sin(ang) * 0.75, (1.0 - cos(ang)) * 0.75 + t * 0.25))
-		widths.append(0.16 * sin(PI * (0.15 + 0.85 * t)) + 0.02 * (1.0 - t))
-	for i in segs:
-		var a := pts[i]
-		var b := pts[i + 1]
-		var wa := widths[i]
-		var wb := widths[i + 1]
-		var ua := 1.0 - float(i) / segs
-		var ub := 1.0 - float(i + 1) / segs
-		st.set_normal(Vector3(0, 1, 0))
-		st.set_uv(Vector2(0, ua)); st.add_vertex(a + Vector3(-wa, 0, 0))
-		st.set_uv(Vector2(1, ua)); st.add_vertex(a + Vector3(wa, 0, 0))
-		st.set_uv(Vector2(1, ub)); st.add_vertex(b + Vector3(wb, 0, 0))
-		st.set_uv(Vector2(0, ua)); st.add_vertex(a + Vector3(-wa, 0, 0))
-		st.set_uv(Vector2(1, ub)); st.add_vertex(b + Vector3(wb, 0, 0))
-		st.set_uv(Vector2(0, ub)); st.add_vertex(b + Vector3(-wb, 0, 0))
+	var at := func(t: float) -> Vector3:
+		return Vector3(0.0, sin(t * 1.25) * 0.75, (1.0 - cos(t * 1.25)) * 0.75 + t * 0.25)
+	var tri := func(a: Vector3, b: Vector3, c: Vector3, ua: float, ub: float, uc: float) -> void:
+		st.set_uv(Vector2(0.5, ua)); st.add_vertex(a)
+		st.set_uv(Vector2(0.5, ub)); st.add_vertex(b)
+		st.set_uv(Vector2(0.5, uc)); st.add_vertex(c)
+	var pairs := 11
+	for i in 7:
+		var t0 := i / 7.0
+		var t1 := (i + 1) / 7.0
+		var a: Vector3 = at.call(t0)
+		var b: Vector3 = at.call(t1)
+		var w0 := Vector3(0.016 * (1.0 - t0), 0, 0)
+		var w1 := Vector3(0.016 * (1.0 - t1), 0, 0)
+		tri.call(a - w0, a + w0, b + w1, 1.0 - t0, 1.0 - t0, 1.0 - t1)
+		tri.call(a - w0, b + w1, b - w1, 1.0 - t0, 1.0 - t1, 1.0 - t1)
+	for i in pairs:
+		var t := 0.12 + 0.86 * i / (pairs - 1.0)
+		var a: Vector3 = at.call(t)
+		var along: Vector3 = ((at.call(t + 0.02) as Vector3) - a).normalized()
+		var reach := 0.27 * pow(sin(PI * (0.12 + 0.86 * t)), 0.8) + 0.015
+		for side in [-1.0, 1.0]:
+			var out := Vector3(side, 0.0, 0.0)
+			var tip := a + out * reach + along * reach * 0.55 - Vector3.UP * reach * 0.12
+			var mid := a.lerp(tip, 0.45)
+			var half := along * (0.030 + 0.05 * reach)
+			tri.call(a, mid + half, mid - half, 1.0 - t, 1.0 - t, 1.0 - t)
+			tri.call(mid + half, tip, mid - half, 1.0 - t, maxf(0.0, 0.86 - t), 1.0 - t)
 	st.generate_normals()
 	return st.commit()
 
@@ -1232,8 +1396,7 @@ func _multimesh(mesh: Mesh, mat: Material, xf: Array[Transform3D], glow: Array) 
 
 ## Ground detail that breaks up the slabs' long straight edges: rubble piled at the
 ## foot of walls, pebbles on open floor, stalagmites behind the play line where the
-## cave is tall, and half-buried boulders along the front edge of floors (kept low
-## enough never to hide the slime).
+## cave is tall. The rock's own edges are dressed by _add_rim_stones.
 func _add_rock_detail(rng: RandomNumberGenerator) -> void:
 	var rocks: Array = [[], [], []]  # transforms per boulder shape
 	var mites: Array[Transform3D] = []
@@ -1253,10 +1416,6 @@ func _add_rock_detail(rng: RandomNumberGenerator) -> void:
 			if rng.randf() < 0.4:
 				_put_rock(rocks, rng, Vector3(p.x + rng.randf_range(-0.9, 0.9), fy, rng.randf_range(-2.7, -1.4)),
 					rng.randf_range(0.08, 0.22))
-			if rng.randf() < 0.5 and solid(c, r + 2):
-				# Sunk into the slab's front edge: the top stays at the walkway's height.
-				var s := rng.randf_range(0.7, 1.4)
-				_put_rock(rocks, rng, Vector3(p.x + rng.randf_range(-0.7, 0.7), fy - s * 0.64, rng.randf_range(2.75, 3.25)), s)
 			if rng.randf() < 0.14 and _air(c, r - 1) and _air(c, r - 2):
 				for k in rng.randi_range(1, 3):
 					var hgt := rng.randf_range(0.6, 2.2)
@@ -1274,7 +1433,350 @@ func _add_rock_detail(rng: RandomNumberGenerator) -> void:
 		var xf: Array[Transform3D] = []
 		xf.assign(rocks[i])
 		_multimesh(_boulder_mesh(91 + i * 17), loose_mat, xf, [])
-	_multimesh(_stalagmite_mesh(), ROCK_MAT, mites, [])
+	var drip_mat := ROCK_MAT.duplicate() as ShaderMaterial
+	drip_mat.set_shader_parameter("recede", 0.45)
+	var drops: Array[Transform3D] = []
+	_hang_dripstones(mites, drops)
+	mites = mites.filter(func(m: Transform3D) -> bool:
+		return not _logs.any(func(l: Vector3) -> bool:
+			return absf(m.origin.y - l.z) < 0.4 and m.origin.x > l.x and m.origin.x < l.y))
+	_multimesh(_stalagmite_mesh(), drip_mat, mites, [])
+	var dew := ShaderMaterial.new()
+	dew.shader = preload("res://shaders/soft_mote.gdshader")
+	dew.set_shader_parameter("tint", Color(0.55, 1.05, 1.15, 0.75))
+	dew.set_shader_parameter("core_sharpness", 4.2)
+	dew.set_shader_parameter("halo_strength", 0.7)
+	var bead := QuadMesh.new()
+	bead.size = Vector2.ONE * 0.34
+	_multimesh(bead, dew, drops, [])
+	_add_rim_stones(rng)
+	WallVine.dress(self, 911)
+	_anchor_islands(rng)
+
+
+## Dripstones under high ceilings, in families: one long, its young around it, a bead of
+## light at some of the tips. All behind the play line.
+func _hang_dripstones(mites: Array[Transform3D], drops: Array[Transform3D]) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = _w * 131 + _h
+	for r in _h:
+		var last := -9
+		for c in range(1, _w - 1):
+			if not (_air(c, r) and ch(c, r - 1) == "#" and ch(c - 1, r - 1) == "#" and ch(c + 1, r - 1) == "#"):
+				continue
+			if c - last < 4 or rng.randf() > 0.30:
+				continue
+			var room := _air_below(c, r, 1)
+			if room < 4:
+				continue
+			last = c
+			var at := Vector3(cell_center(c, r).x + rng.randf_range(-0.6, 0.6), Y_TOP - r * CELL + 0.30, rng.randf_range(-2.5, -1.7))
+			var tall := rng.randf_range(1.5, minf(3.4, room * CELL * 0.32))
+			for k in rng.randi_range(3, 6):
+				var near := 0.0 if k == 0 else rng.randf_range(0.3, 1.25) * (1.0 if rng.randf() < 0.5 else -1.0)
+				var hgt := tall * (1.0 if k == 0 else rng.randf_range(0.22, 0.62) * (1.25 - absf(near) * 0.5))
+				var rad := 0.15 + hgt * rng.randf_range(0.10, 0.14)
+				var b := Basis(Vector3.RIGHT, PI).rotated(Vector3.UP, rng.randf_range(0.0, TAU))
+				var foot := at + Vector3(near, 0.0, rng.randf_range(-0.4, 0.3))
+				var xf := Transform3D(b.scaled(Vector3(rad, hgt, rad)), foot)
+				mites.append(xf)
+				if k == 0 or rng.randf() < 0.3:
+					var tip := xf * Vector3(0.16 * sin(3.6), 1.0, 0.0)
+					drops.append(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * (1.0 if k == 0 else 0.6)), tip))
+
+
+## The mountain shows at its edges: bulges of the same stone, sunk deep into the front
+## face and overlapping along every rim, with roots creeping down over the lips. They
+## share the slab's material, whose strata run on across them, and stay inside the
+## rock's outline so they never cover open cave.
+func _add_rim_stones(rng: RandomNumberGenerator) -> void:
+	var bulges: Array = [[], [], []]
+	var roots: Array = [[], [], [], [], []]
+	var face := ROCK_DEPTH * 0.5
+	for r in _h:
+		for c in _w:
+			if ch(c, r) != "#":
+				continue
+			var p := cell_center(c, r)
+			for d: Vector2i in [Vector2i(0, -1), Vector2i(0, 1), Vector2i(-1, 0), Vector2i(1, 0)]:
+				if not _air(c + d.x, r + d.y) or c + d.x < 0 or c + d.x >= _w:
+					continue
+				var out := Vector2(d.x, -d.y)
+				var along := out.orthogonal()
+				var rim := Vector2(p.x, p.y) + out * CELL * 0.5
+				# Is there more rock behind and beside this cell, or only a thin shelf?
+				var thick := solid(c - d.x, r - d.y)
+				var closed := [solid(c + int(along.x), r - int(along.y)), solid(c - int(along.x), r + int(along.y))]
+				for k in 1 if rng.randf() < 0.7 else 0:
+					var half := Vector2(rng.randf_range(0.7, 1.3), rng.randf_range(0.36, 0.75 if thick else 0.6))
+					if thick and rng.randf() < 0.28:  # now and then a whole shoulder of rock
+						half = Vector2(rng.randf_range(1.4, 1.9), rng.randf_range(0.95, 1.35))
+					var slide := rng.randf_range(-0.95, 0.95)
+					if not (closed[0] and closed[1]):
+						half.x = minf(half.x, 1.05)
+					if not closed[0]:
+						slide = minf(slide, 0.95 - half.x)
+					if not closed[1]:
+						slide = maxf(slide, half.x - 0.95)
+					_bed(bulges, rng, rim + along * slide - out * (half.y * 0.96 + 0.04), along, half, face, 0.34 if d.x == 0 else 0.10)  # beside a wall they lie almost flush
+				if d == Vector2i(0, -1) and thick and rng.randf() < 0.42:
+					var length := rng.randf_range(0.5, 1.0) * (1.6 if solid(c, r + 2) else 0.85)
+					var b := Basis.from_scale(Vector3(length * (1.0 if rng.randf() < 0.5 else -1.0), length, 1.0))
+					(roots[rng.randi() % roots.size()] as Array).append(Transform3D(b, Vector3(p.x + rng.randf_range(-0.8, 0.8), rim.y - 0.06, face)))
+	for i in 3:
+		_multimesh_tiles(_bulge_mesh(311 + i * 7), ROCK_MAT, bulges[i])
+	var bark := ROCK_MAT.duplicate() as ShaderMaterial
+	bark.set_shader_parameter("rock_dark", Color("0d1719"))
+	bark.set_shader_parameter("rock_mid", Color("1f3532"))
+	bark.set_shader_parameter("rock_warm", Color("2f3029"))
+	for i in roots.size():
+		_multimesh_tiles(_creeper_mesh(i), bark, roots[i])
+
+
+func _bed(sets: Array, rng: RandomNumberGenerator, at: Vector2, along: Vector2, half: Vector2, face: float, proud: float) -> void:
+	var deep := rng.randf_range(0.8, 1.2)
+	var tilt := along.angle() + rng.randf_range(-0.12, 0.12)
+	var b := Basis(Vector3.BACK, tilt) * Basis.from_scale(Vector3(half.x, half.y, deep) * 2.0)
+	(sets[rng.randi() % sets.size()] as Array).append(Transform3D(b, Vector3(at.x, at.y, face - deep + proud * rng.randf_range(0.7, 1.2))))
+
+
+## A unit bulge: a ball cut by a few flat breaks, so it catches light like split stone.
+static func _bulge_mesh(seed_val: int) -> ArrayMesh:
+	var sph := SphereMesh.new()
+	sph.radius = 0.5
+	sph.height = 1.0
+	sph.radial_segments = 18
+	sph.rings = 10
+	var arr := sph.get_mesh_arrays()
+	var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val
+	var cuts: Array[Plane] = []
+	for i in 14:
+		cuts.append(Plane(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(0.1, 1.2)).normalized(), rng.randf_range(0.30, 0.44)))
+	for i in verts.size():
+		var v := verts[i]
+		for cut in cuts:
+			var over := cut.distance_to(v)
+			if over > 0.0:
+				v -= cut.normal * over * 0.96
+		verts[i] = v
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_NORMAL] = null
+	arr[Mesh.ARRAY_TANGENT] = null
+	arr[Mesh.ARRAY_TEX_UV] = null  # welds the seam
+	var tmp := ArrayMesh.new()
+	tmp.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	var st := SurfaceTool.new()
+	st.create_from(tmp, 0)
+	st.index()
+	st.generate_normals()
+	return st.commit()
+
+
+## Roots along a lip: a runner half sunk in the edge of the rock, and fine rootlets that
+## feel their way down the face from it, no two alike, forking as they thin out.
+static func _creeper_mesh(kind: int) -> ArrayMesh:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 77 + kind * 13
+	var st := SurfaceTool.new()
+	var runner: Array[Vector3] = []
+	var half := rng.randf_range(0.9, 1.4)
+	for k in 7:
+		var u := k / 6.0 * 2.0 - 1.0
+		runner.append(Vector3(u * half, -0.05 - 0.10 * u * u + rng.randf_range(-0.05, 0.05), 0.02 - 0.22 * pow(absf(u), 3.0)))
+	st.append_from(Sculpt.tube(runner, [0.012, 0.045, 0.062, 0.070, 0.058, 0.040, 0.010] as Array[float], kind * 5, 6, 0.2), 0, Transform3D())
+	var drift := rng.randf_range(-0.25, 0.25)
+	for i in 5 + kind % 2:
+		var from: Vector3 = runner[rng.randi_range(1, 5)] + Vector3(rng.randf_range(-0.18, 0.18), 0.0, 0.0)
+		var length := rng.randf_range(0.35, 0.9) if i > 1 else rng.randf_range(1.2, 2.0)
+		var thick := 0.020 + 0.016 * length
+		var pts: Array[Vector3] = [from]
+		var swing := rng.randf_range(0.0, TAU)
+		for k in 5:
+			var u := (k + 1) / 5.0
+			pts.append(from + Vector3(drift * u * length + sin(u * 4.5 + swing) * 0.11 * length * u + rng.randf_range(-0.04, 0.04), -length * u, 0.03 - 0.07 * u))
+		st.append_from(Sculpt.tube(pts, [thick, thick * 0.85, thick * 0.6, thick * 0.35, 0.006] as Array[float], kind * 7 + i, 5, 0.16), 0, Transform3D())
+		if length > 0.6:
+			var at := pts[rng.randi_range(2, 3)]
+			var way := 1.0 if rng.randf() < 0.5 else -1.0
+			var fork: Array[Vector3] = [at]
+			for k in 3:
+				var u := (k + 1) / 3.0
+				fork.append(at + Vector3(way * (0.16 * u + 0.08 * sin(u * 3.0)), -0.42 * u * length, -0.03 * u))
+			st.append_from(Sculpt.tube(fork, [thick * 0.6, thick * 0.4, 0.005] as Array[float], kind * 11 + i, 5, 0.16), 0, Transform3D())
+	return st.commit()
+
+
+## Same as _multimesh, in 40 m tiles so rock off the screen is not drawn.
+func _multimesh_tiles(mesh: Mesh, mat: Material, all: Array) -> void:
+	var tiles := {}
+	for xf: Transform3D in all:
+		var key := Vector2i((Vector2(xf.origin.x, xf.origin.y) / 40.0).floor())
+		if not tiles.has(key):
+			tiles[key] = [] as Array[Transform3D]
+		tiles[key].append(xf)
+	for key: Vector2i in tiles:
+		_multimesh(mesh, mat, tiles[key], [])
+
+
+## Rock that touches no wall of the cave would seem to hover. Behind the play line,
+## worn columns and roots carry it down to the floor, or up to the roof if that is nearer.
+func _anchor_islands(rng: RandomNumberGenerator) -> void:
+	var seen := {}
+	var columns: Array[Transform3D] = []
+	var tall: Array[Transform3D] = []
+	var grips: Array = [[], [], []]
+	for r in _h:
+		for c in _w:
+			if not solid(c, r) or seen.has(Vector2i(c, r)):
+				continue
+			var island: Array[Vector2i] = [Vector2i(c, r)]
+			var held := false
+			seen[island[0]] = true
+			var i := 0
+			while i < island.size():
+				var cell := island[i]
+				i += 1
+				held = held or cell.x <= 0 or cell.y <= 0 or cell.x >= _w - 1 or cell.y >= _h - 1
+				for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					var q := cell + d
+					if q.x >= 0 and q.y >= 0 and q.x < _w and q.y < _h and solid(q.x, q.y) and not seen.has(q):
+						seen[q] = true
+						island.append(q)
+			if not held:
+				_carry(island, columns, rng, grips)
+	if columns.is_empty():
+		return
+	var far := ROCK_MAT.duplicate() as ShaderMaterial
+	for key: String in ["rock_dark", "rock_mid", "rock_warm"]:  # it stands back in the haze
+		var tint: Color = {"rock_dark": Color("0a1a26"), "rock_mid": Color("1d3646"), "rock_warm": Color("223544")}[key]
+		far.set_shader_parameter(key, tint)
+	far.set_shader_parameter("rim_tint", Color("2b5a6e"))
+	far.set_shader_parameter("recede", 1.0)
+	for i in range(columns.size() - 1, -1, -1):
+		if columns[i].basis.y.length() > 7.5:
+			tall.append(columns[i])
+			columns.remove_at(i)
+	_multimesh_tiles(_column_mesh(), far, columns)
+	_multimesh_tiles(_column_mesh(true), far, tall)
+	for i in grips.size():
+		_multimesh_tiles(_grip_mesh(i), far, grips[i])
+
+
+func _carry(island: Array[Vector2i], columns: Array[Transform3D], rng: RandomNumberGenerator, grips: Array) -> void:
+	var spots: Array[Dictionary] = []
+	for down in [true, false]:
+		var s := 1 if down else -1
+		for cell in island:
+			if solid(cell.x, cell.y + s):
+				continue
+			var gap := 1
+			while gap < 16 and cell.y + s * gap > 0 and cell.y + s * gap < _h - 1 and not solid(cell.x, cell.y + s * gap):
+				gap += 1
+			if gap < 16 and solid(cell.x, cell.y + s * gap):
+				spots.append({"c": cell.x, "r": cell.y, "gap": gap - 1, "s": s, "cost": gap + (0 if down else 4)})
+	if spots.is_empty():
+		return
+	spots.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.cost < b.cost)
+	var cheapest: int = spots[0].cost
+	var taken: Array[int] = []
+	for spot in spots:
+		if spot.cost > cheapest + 3 or taken.size() >= 4:
+			break
+		if taken.any(func(x: int) -> bool: return absi(x - int(spot.c)) < 6):
+			continue
+		taken.append(spot.c)
+		var length := (int(spot.gap) + 1.3) * CELL
+		var from := cell_center(spot.c, spot.r)
+		var mid := from.y - int(spot.s) * (CELL * 0.5 + int(spot.gap) * CELL * 0.5)
+		var wide := clampf(0.9 + length * 0.07, 1.1, 2.3) * rng.randf_range(0.9, 1.15)
+		# No wider at the top than the rock it carries.
+		var run := Vector2i(spot.c, spot.c)
+		while run.x > spot.c - 3 and island.has(Vector2i(run.x - 1, spot.r)):
+			run.x -= 1
+		while run.y < spot.c + 3 and island.has(Vector2i(run.y + 1, spot.r)):
+			run.y += 1
+		wide = minf(wide, (run.y - run.x + 1) * CELL * 0.5 / 1.42)
+		from.x = cell_center(roundi((run.x + run.y) * 0.5), spot.r).x if run.y - run.x < 3 else from.x
+		var b := Basis(Vector3.BACK, rng.randf_range(-0.02, 0.02)) * Basis(Vector3.UP, rng.randf_range(0.0, TAU)) * Basis.from_scale(Vector3(wide, length, wide * 0.8))
+		columns.append(Transform3D(b, Vector3(from.x + rng.randf_range(-0.1, 0.1), mid, -1.7 - wide)))
+		# The roots do not stop under the rock: they reach round and hold it.
+		var hold := Basis(Vector3.BACK, 0.0 if spot.s > 0 else PI) * Basis.from_scale(Vector3(clampf((run.y - run.x + 1) * 0.75, 0.9, 1.7), rng.randf_range(0.9, 1.15), 1.0))
+		(grips[columns.size() % grips.size()] as Array).append(Transform3D(hold, Vector3(from.x, from.y - int(spot.s) * CELL * 0.5, ROCK_DEPTH * 0.5 + 0.52)))
+
+
+## The upper end of such a trunk: fingers of root that come from behind under the rock, turn
+## up round its edge and creep over its face, forking and thinning out.
+static func _grip_mesh(kind: int) -> ArrayMesh:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 401 + kind * 19
+	var st := SurfaceTool.new()
+	for i in 6:
+		var x := (i - 2.5) * 0.22 + rng.randf_range(-0.07, 0.07)
+		var tall := rng.randf_range(1.1, 2.5) * (1.0 - 0.12 * absf(i - 2.5))
+		var thick := rng.randf_range(0.13, 0.22)
+		var swing := rng.randf_range(0.0, TAU)
+		var pts: Array[Vector3] = [Vector3(x * 0.8, 0.05, -4.6), Vector3(x, 0.02, -2.2), Vector3(x * 1.15, 0.03, -0.75), Vector3(x * 1.3, 0.24, -0.10)]
+		for k in 4:
+			var u := (k + 1) / 4.0
+			pts.append(Vector3(x * (1.3 + 0.55 * u) + 0.16 * sin(u * 4.0 + swing) * u, 0.24 + tall * u, 0.04 - 0.08 * u))
+		st.append_from(Sculpt.tube(pts, [thick, thick, thick * 1.05, thick, thick * 0.8, thick * 0.55, thick * 0.32, 0.008] as Array[float], 60 + kind * 7 + i, 7, 0.16), 0, Transform3D())
+		var at := pts[5]
+		var way := 1.0 if rng.randf() < 0.5 else -1.0
+		var fork: Array[Vector3] = [at]
+		for k in 3:
+			var u := (k + 1) / 3.0
+			fork.append(at + Vector3(way * (0.26 * u + 0.05 * sin(u * 5.0)), 0.40 * tall * u, -0.03 * u))
+		st.append_from(Sculpt.tube(fork, [thick * 0.55, thick * 0.40, thick * 0.22, 0.006] as Array[float], 90 + kind * 7 + i, 5, 0.16), 0, Transform3D())
+	return st.commit()
+
+
+
+## A unit column (height 1, centred): great roots grown down to the floor, winding round
+## each other, apart at the waist and spread out where they grip the rock.
+## `tall`: for long drops, where a plain stretch would pull them straight as cables. These
+## sway from side to side, part, cross over and swell on the way.
+static func _column_mesh(tall := false) -> ArrayMesh:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 77
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var rows := 64 if tall else 30
+	var sides := 9
+	var base := 0
+	for i in 9:
+		var thick := i < 5
+		var turn := TAU * i / 5.0 + rng.randf_range(-0.3, 0.3)
+		var wind := (2.6 if thick else -3.6) + rng.randf_range(-0.5, 0.5)
+		var wander := rng.randf_range(2.0, 4.0)
+		var fat := rng.randf_range(0.26, 0.36) if thick else rng.randf_range(0.07, 0.12)
+		for n in rows + 1:
+			var u := 2.0 * n / rows - 1.0
+			var a := turn + wind * u * 0.5 + 0.25 * sin(u * wander + i)
+			var into := 1.0 - 0.7 * smoothstep(0.84, 1.0, absf(u))  # the ends go into the rock, never past it
+			var away := ((0.36 if thick else 0.62) + 0.46 * pow(absf(u), 2.8) + 0.07 * sin(u * wander * 1.7 + i * 2.0)) * into
+			var mid := Vector3(cos(a) * away, u * 0.5, sin(a) * away)
+			var rad := fat * (0.86 + 0.30 * u * u + 0.10 * sin(u * 11.0 + i * 1.3)) * into
+			if tall:
+				var free := 1.0 - pow(absf(u), 3.0)
+				a += (3.4 if thick else -4.6) * u + 0.7 * sin(u * 6.0 + i * 2.1)
+				away *= 1.0 + free * (0.35 + 0.65 * sin(u * 5.2 + i * 1.9))
+				mid = Vector3(cos(a) * away + free * (0.55 * sin(u * 4.3 + 0.6) + 0.22 * sin(u * 9.7)), u * 0.5, sin(a) * away + free * 0.4 * sin(u * 3.7 + 2.0))
+				rad *= 0.80 + 0.32 * sin(u * 7.3 + i * 2.7) * free + 0.25 * u * u
+			for s in sides + 1:
+				var b := TAU * (s % sides) / sides
+				var out := Vector3(cos(b), 0.0, sin(b))
+				st.set_normal(out)
+				st.add_vertex(mid + out * rad * (1.0 + 0.12 * sin(b * 3.0 + u * 6.0)))
+		for n in rows:
+			for s in sides:
+				var p := base + n * (sides + 1) + s
+				var q := p + sides + 1
+				for v: int in [p, p + 1, q, p + 1, q + 1, q]:
+					st.add_index(v)
+		base += (rows + 1) * (sides + 1)
+	return st.commit()
 
 
 func _put_rock(sets: Array, rng: RandomNumberGenerator, base: Vector3, s: float) -> void:
@@ -1314,49 +1816,27 @@ static func _boulder_mesh(seed_val: int) -> ArrayMesh:
 
 ## A unit stalagmite (base radius 1, height 1, base at y = 0), fluted like the stalactites.
 static func _stalagmite_mesh() -> ArrayMesh:
-	var cyl := CylinderMesh.new()
-	cyl.top_radius = 0.04
-	cyl.bottom_radius = 1.0
-	cyl.height = 1.0
-	cyl.radial_segments = 9
-	cyl.rings = 5
-	var arr := cyl.get_mesh_arrays()
-	var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-	for k in verts.size():
-		var v := verts[k]
-		var u := v.y + 0.5  # 0 at the base, 1 at the tip
-		var ang := atan2(v.z, v.x)
-		var flute := 1.0 + 0.18 * sin(ang * 3.0 + u * 5.0) * (1.0 - u)
-		v.x *= flute
-		v.z *= flute
-		v.y = u
-		verts[k] = v
-	arr[Mesh.ARRAY_VERTEX] = verts
-	arr[Mesh.ARRAY_NORMAL] = null
-	arr[Mesh.ARRAY_TANGENT] = null
-	var tmp := ArrayMesh.new()
-	tmp.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-	var st := SurfaceTool.new()
-	st.create_from(tmp, 0)
-	st.generate_normals()
-	return st.commit()
+	# Dripstone: it grew in tiers, each spilling a little over the one below.
+	return Sculpt.sheet(30, 22, func(u: float, v: float) -> Vector3:
+		var ang := v * TAU
+		var tier := fposmod(u * 2.6 + 0.22 * sin(ang + 0.7) + 0.10 * sin(ang * 3.0), 1.0)
+		var r := (0.70 * pow(1.0 - u, 0.72) + 0.42 * pow(1.0 - u, 5.0)) * 0.80
+		r *= 0.93 + 0.11 * smoothstep(0.0, 0.55, tier) - 0.10 * smoothstep(0.72, 1.0, tier)
+		r *= 1.0 + (0.12 * sin(ang * 3.0 + u * 3.0) + 0.10 * sin(ang * 7.0 + u * 2.0)) * (1.0 - u * 0.5)
+		return Vector3(cos(ang) * r + 0.16 * sin(u * 3.6) * u, u, sin(ang) * r),
+		func(_u: float, _v: float) -> Color: return Color.WHITE, true)
+
+
+## Where fallen trunks lie, as (left end, right end, floor): no dripstone grows through them.
+var _logs: Array[Vector3] = []
 
 
 ## Gnarled mossy fallen root-logs lying behind the play line on flat floors, with glowing shelf-fungi.
 func _add_logs(rng: RandomNumberGenerator, moss_mat: Material, fronds: Array[Transform3D], glow: Array[float]) -> void:
-	var bark := StandardMaterial3D.new()
-	bark.albedo_color = Color(0.068, 0.092, 0.115)
-	bark.roughness = 0.92
-	bark.rim_enabled = true
-	bark.rim = 0.48
-	bark.rim_tint = 0.35
+	var bark := Sculpt.hide({"dark": Color("131c28"), "light": Color("46586a"), "sheen": Color("6d9cb4"),
+		"gloss": 0.12, "detail": 1.5, "moss": 0.95})
 
-	var conk_mat := StandardMaterial3D.new()
-	conk_mat.albedo_color = Color(0.28, 0.78, 0.72)
-	conk_mat.emission_enabled = true
-	conk_mat.emission = Color(0.35, 0.96, 0.88)
-	conk_mat.emission_energy_multiplier = 0.55
-	conk_mat.roughness = 0.4
+	var conk_mat := flora_mat(Color(0.20, 0.34, 0.34), 0.35, 0.4, 0.3)
 
 	var conk_mesh := CylinderMesh.new()
 	conk_mesh.top_radius = 0.15
@@ -1387,23 +1867,8 @@ func _add_logs(rng: RandomNumberGenerator, moss_mat: Material, fronds: Array[Tra
 			var trunk := MeshInstance3D.new()
 			trunk.mesh = _make_gnarled_log(rad, lng, x)
 			trunk.material_override = bark
-			trunk.rotation.z = PI * 0.5
 			trunk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			log_node.add_child(trunk)
-
-			# Lush bumpy moss saddle draped across the top of the log.
-			for m_i in 3:
-				var cap := MeshInstance3D.new()
-				var sph := SphereMesh.new()
-				sph.radial_segments = 12
-				sph.rings = 6
-				cap.mesh = sph
-				cap.material_override = moss_mat
-				var fx_off := (float(m_i) - 1.0) * lng * 0.26
-				cap.scale = Vector3(lng * rng.randf_range(0.24, 0.34), rad * rng.randf_range(0.45, 0.65), rad * 1.08)
-				cap.position = Vector3(fx_off, rad * 0.52, rng.randf_range(-0.06, 0.06))
-				cap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				log_node.add_child(cap)
 
 			# Tiny glowing shelf-fungi brackets clinging to the camera-facing side of the bark!
 			for f_i in rng.randi_range(2, 4):
@@ -1418,35 +1883,47 @@ func _add_logs(rng: RandomNumberGenerator, moss_mat: Material, fronds: Array[Tra
 				log_node.add_child(fk)
 
 			add_child(log_node)
+			_logs.append(Vector3(x - lng * 0.5 - 0.3, x + lng * 0.5 + 0.3, fy))
 			for k in 3:
 				_clump(fronds, glow, rng, log_node.position + Vector3(rng.randf_range(-lng * 0.4, lng * 0.4), rad * 0.78, 0.0), rng.randf_range(0.5, 0.85))
 
 
+## A fallen trunk along x: bowed and swollen at the root end, torn at both ends, with
+## broken limbs.
 func _make_gnarled_log(rad: float, lng: float, salt: float) -> ArrayMesh:
-	var cyl := CylinderMesh.new()
-	cyl.top_radius = rad * 0.86
-	cyl.bottom_radius = rad
-	cyl.height = lng
-	cyl.radial_segments = 12
-	cyl.rings = 10
-	var arr := cyl.get_mesh_arrays()
-	var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-	for i in verts.size():
-		var v := verts[i]
-		var u := v.y / maxf(lng, 0.01)  # -0.5..+0.5 along trunk
-		var ang := atan2(v.z, v.x)
-		var end_flare := 1.0 + 0.28 * pow(absf(u * 2.0), 3.0)
-		var ridge := 1.0 + 0.14 * sin(ang * 4.0 + u * 5.0 + salt) + 0.08 * cos(ang * 7.0 - u * 8.0)
-		v.x *= end_flare * ridge
-		v.z = v.z * end_flare * ridge + sin(u * PI * 1.4 + salt) * 0.12
-		verts[i] = v
-	arr[Mesh.ARRAY_VERTEX] = verts
-	arr[Mesh.ARRAY_TANGENT] = null
+	var rnd := RandomNumberGenerator.new()
+	rnd.seed = int(salt * 97.0)
+	var pts: Array[Vector3] = []
+	var radii: Array[float] = []
+	for i in 9:
+		var u := i / 8.0
+		pts.append(Vector3((u - 0.5) * lng, rad * (0.16 * sin(u * 5.0 + salt) - 0.10 * sin(u * PI)), 0.12 * sin(u * 4.4 + salt)))
+	for i in 17:
+		var u := i / 16.0
+		var body := lerpf(1.18, 0.74, u) + 0.09 * sin(u * 17.0 + salt)
+		radii.append(rad * body * (0.42 if i == 0 or i == 16 else 1.0))
 	var st := SurfaceTool.new()
-	var tmp := ArrayMesh.new()
-	tmp.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-	st.create_from(tmp, 0)
-	st.generate_normals()
+	st.append_from(Sculpt.tube(pts, radii, int(absf(salt)) + 3, 16, 0.12), 0, Transform3D())
+	# Splinters where it tore.
+	for k in 12:
+		var side := -1.0 if k % 2 == 0 else 1.0
+		var end := pts[0] if side < 0.0 else pts[8]
+		var ang := k * 1.05 + rnd.randf() * 0.5
+		var r := rad * (0.86 if side < 0.0 else 0.56) * rnd.randf_range(0.45, 1.0)
+		var at := end + Vector3(-side * 0.16, sin(ang) * r, cos(ang) * r)
+		var out := Vector3(side * rnd.randf_range(0.28, 0.62), sin(ang) * 0.05, cos(ang) * 0.05)
+		st.append_from(Sculpt.tube([at, at + out * 0.6, at + out], [rad * 0.24, rad * 0.15, 0.008], k + 1, 6, 0.09), 0, Transform3D())
+	# Limbs snapped short.
+	for k in 3:
+		var u := rnd.randf_range(0.18, 0.86)
+		var from := pts[int(u * 8.0)]
+		var ang := rnd.randf_range(0.5, 2.4)
+		var lean := rnd.randf_range(0.45, 1.05) * (-1.0 if rnd.randf() < 0.35 else 1.0)
+		var out := Vector3(lean, sin(ang) * 0.85, cos(ang) * 0.6) * rad * rnd.randf_range(1.3, 1.9)
+		var bent := from + out + Vector3(lean * 0.22, -0.05, 0.0)
+		# Snapped, not grown to a point: thick to the end, with a splinter or two.
+		st.append_from(Sculpt.tube([from, from + out * 0.55 + Vector3(0.0, 0.05, 0.0), bent], [rad * 0.36, rad * 0.23, rad * 0.17], k + 20, 8, 0.16), 0, Transform3D())
+		st.append_from(Sculpt.tube([bent - out * 0.12, bent + out * 0.10, bent + out * 0.24], [rad * 0.14, rad * 0.07, 0.006], k + 40, 6, 0.10), 0, Transform3D())
 	return st.commit()
 
 
@@ -1475,46 +1952,43 @@ func _add_bell_flowers(rng: RandomNumberGenerator) -> void:
 				var b_stem := Basis().rotated(Vector3.UP, rng.randf_range(-0.4, 0.4)).scaled(Vector3(dir_s * h * 0.55, h, h * 0.55))
 				var xf := Transform3D(b_stem, root)
 				stems.append(xf)
-				var tip_pos := xf * Vector3(0.62, 0.84, 0.0)
-				var b_bell := Basis().rotated(Vector3.FORWARD, -dir_s * 0.35).scaled(Vector3.ONE * rng.randf_range(0.085, 0.135))
-				if use_violet:
-					bells_violet.append(Transform3D(b_bell, tip_pos))
-				else:
-					bells_cyan.append(Transform3D(b_bell, tip_pos))
+				# Three bells hang from the arch, smaller toward its end.
+				var size := rng.randf_range(0.075, 0.115)
+				for k in 3:
+					var t := 0.58 + 0.21 * k
+					var small := size * (1.0 - 0.2 * k)
+					var b_bell := Basis().rotated(Vector3.FORWARD, -dir_s * (0.12 + 0.14 * k)).scaled(Vector3.ONE * small)
+					var hang := Transform3D(b_bell, xf * _flower_arch(t) + Vector3(0.0, -small * 0.62, 0.02))
+					if use_violet:
+						bells_violet.append(hang)
+					else:
+						bells_cyan.append(hang)
 
-	var stem_mat := StandardMaterial3D.new()
-	stem_mat.albedo_color = Color(0.08, 0.26, 0.24)
-	stem_mat.roughness = 0.75
-	stem_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var stem_mat := flora_mat(Color(0.045, 0.14, 0.10), 0.2)
 	_multimesh(_flower_stem_mesh(), stem_mat, stems, [])
 
 	var bell_mesh := _flower_bell_mesh()
-	var cyan_mat := StandardMaterial3D.new()
-	cyan_mat.albedo_color = Color(0.35, 0.88, 0.95)
-	cyan_mat.emission_enabled = true
-	cyan_mat.emission = Color(0.45, 1.15, 1.25)
-	cyan_mat.emission_energy_multiplier = 0.85
-	cyan_mat.roughness = 0.25
+	var cyan_mat := flora_mat(Color(0.20, 0.52, 0.55), 0.75, 0.3)
 	_multimesh(bell_mesh, cyan_mat, bells_cyan, [])
 
-	var violet_mat := StandardMaterial3D.new()
-	violet_mat.albedo_color = Color(0.75, 0.45, 0.98)
-	violet_mat.emission_enabled = true
-	violet_mat.emission = Color(0.95, 0.58, 1.35)
-	violet_mat.emission_energy_multiplier = 0.85
-	violet_mat.roughness = 0.25
+	var violet_mat := flora_mat(Color(0.42, 0.22, 0.62), 0.75, 0.3)
 	_multimesh(bell_mesh, violet_mat, bells_violet, [])
+
+
+## The line a bell-flower's stem follows, root to end.
+func _flower_arch(t: float) -> Vector3:
+	return Vector3(t * t * 0.65, sin(t * PI * 0.62) * 0.95 - t * t * 0.08, 0.0)
 
 
 func _flower_stem_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var segs := 6
+	var segs := 10
 	for i in segs:
 		var t0 := float(i) / float(segs)
 		var t1 := float(i + 1) / float(segs)
-		var p0 := Vector3(t0 * t0 * 0.65, sin(t0 * PI * 0.62) * 0.95 - t0 * t0 * 0.08, 0.0)
-		var p1 := Vector3(t1 * t1 * 0.65, sin(t1 * PI * 0.62) * 0.95 - t1 * t1 * 0.08, 0.0)
+		var p0 := _flower_arch(t0)
+		var p1 := _flower_arch(t1)
 		var w0 := lerpf(0.042, 0.016, t0)
 		var w1 := lerpf(0.042, 0.016, t1)
 		st.set_normal(Vector3.BACK)
@@ -1528,30 +2002,15 @@ func _flower_stem_mesh() -> ArrayMesh:
 	return st.commit()
 
 
+## A round little bell with a drawn-in waist and six petal tips curling outward.
 func _flower_bell_mesh() -> ArrayMesh:
-	var cyl := CylinderMesh.new()
-	cyl.top_radius = 0.22
-	cyl.bottom_radius = 1.0
-	cyl.height = 1.15
-	cyl.radial_segments = 8
-	cyl.rings = 3
-	var arr := cyl.get_mesh_arrays()
-	var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-	for i in verts.size():
-		var v := verts[i]
-		var u := clampf(0.5 - v.y / 1.15, 0.0, 1.0)
-		var flare := 0.35 + 0.85 * pow(u, 1.6)
-		v.x *= flare
-		v.z *= flare
-		verts[i] = v
-	arr[Mesh.ARRAY_VERTEX] = verts
-	arr[Mesh.ARRAY_TANGENT] = null
-	var st := SurfaceTool.new()
-	var tmp := ArrayMesh.new()
-	tmp.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-	st.create_from(tmp, 0)
-	st.generate_normals()
-	return st.commit()
+	return Sculpt.sheet(8, 18, func(u: float, v: float) -> Vector3:
+		var a := v * TAU
+		var lip := smoothstep(0.72, 1.0, u)
+		var petal := 0.5 + 0.5 * cos(a * 6.0)
+		var r := 0.78 * pow(sin(minf(u / 0.62, 1.0) * PI * 0.5), 0.62) - 0.07 * smoothstep(0.55, 0.8, u) + lip * (0.16 + 0.24 * petal)
+		return Vector3(cos(a) * r, 0.62 - 1.25 * u + lip * 0.16 * petal, sin(a) * r),
+		func(_u: float, _v: float) -> Color: return Color.WHITE, true)
 
 
 ## Purely decorative biome-signature flora (zero collision, always behind the play line).
@@ -1589,31 +2048,16 @@ func _add_biome_flora(rng: RandomNumberGenerator) -> void:
 					var b := Basis().rotated(Vector3.FORWARD, rng.randf_range(-0.45, 0.45)).scaled(Vector3(sc, sc, sc))
 					quartz.append(Transform3D(b, root))
 
-	var stem_mat := StandardMaterial3D.new()
-	stem_mat.albedo_color = Color(0.55, 0.60, 0.74)
-	stem_mat.emission_enabled = true
-	stem_mat.emission = Color(0.45, 0.4, 0.8)
-	stem_mat.emission_energy_multiplier = 0.25
-	stem_mat.roughness = 0.6
+	var stem_mat := flora_mat(Color(0.12, 0.11, 0.20), 0.3, 0.45, 0.4)
 	_multimesh(_mini_stem_mesh(), stem_mat, stems, [])
 
 	var cap_mesh := _mini_cap_mesh()
-	var pink_mat := StandardMaterial3D.new()
-	pink_mat.albedo_color = Color(0.55, 0.22, 0.75)
-	pink_mat.emission_enabled = true
-	pink_mat.emission = Color(0.85, 0.42, 1.2)
-	pink_mat.emission_energy_multiplier = 0.9
-	pink_mat.roughness = 0.3
+	var pink_mat := flora_mat(Color(0.36, 0.13, 0.52), 0.6, 0.3)
 	_multimesh(cap_mesh, pink_mat, caps_pink, [])
-	var cyan_mat := StandardMaterial3D.new()
-	cyan_mat.albedo_color = Color(0.2, 0.65, 0.75)
-	cyan_mat.emission_enabled = true
-	cyan_mat.emission = Color(0.4, 1.1, 1.25)
-	cyan_mat.emission_energy_multiplier = 0.9
-	cyan_mat.roughness = 0.3
+	var cyan_mat := flora_mat(Color(0.12, 0.30, 0.50), 0.6, 0.35)
 	_multimesh(cap_mesh, cyan_mat, caps_cyan, [])
 
-	var q_mat := FX.crystal_material(Color(0.5, 0.95, 1.1), 0.5, 0.85)
+	var q_mat := Sculpt.facet(Color(0.42, 1.1, 1.35), 0.5)
 	_multimesh(FX.crystal_prism(0.09, 0.55), q_mat, quartz, [])
 
 

@@ -5,6 +5,7 @@ render_mode blend_mix, depth_draw_always, cull_back, diffuse_burley, specular_sc
 // to 64 in the XY plane, player-local metres). Each sphere vertex is mapped onto that ring by
 // its angle around Z, so the 3D body is the simulated outline "inflated" toward
 // the camera. No canned poses: whatever the ring does, the mesh does.
+#include "res://shaders/air.gdshaderinc"
 const int N = 64;
 uniform vec2 ring[64];
 uniform vec2 ring_c = vec2(0.0, 0.375);
@@ -17,17 +18,38 @@ uniform vec4 rim_color : source_color = vec4(0.38, 1.15, 0.58, 1.0);
 uniform vec4 core_color : source_color = vec4(0.22, 0.92, 0.46, 1.0);
 uniform float glow = 1.0;
 uniform float ghost_alpha = 1.0;
+uniform float frail = 0.0;  // just hurt: a bright, clear bubble
 // Forms: 0 = normal jelly. hard -> stone shell with glowing seams. bouncy -> clearer, springier rubber.
 uniform float hard = 0.0;
 uniform float bouncy = 0.0;
 // Pseudopod (the tentacle): the stretched part of the ring is made round in Z instead of
 // a body-thick fin. arm_hw0 = half width at the body, arm_hw1 = at the tip.
+uniform sampler2D behind : hint_screen_texture, repeat_disable, filter_linear_mipmap;
 uniform float arm_amt = 0.0;
 uniform float arm_len = 1.0;
 uniform float arm_hw0 = 0.25;
 uniform float arm_hw1 = 0.08;
 
 varying vec3 v_local_p;
+
+float h1(float x) { return fract(sin(x * 91.7) * 4375.85); }
+
+// Small bubbles that drift up through the jelly: x = bright rim, y = catchlight.
+vec2 bubbles(vec2 p, vec2 tilt) {
+	vec2 sum = vec2(0.0);
+	for (int i = 0; i < 6; i++) {
+		float k = float(i);
+		float life = fract(TIME * (0.07 + 0.05 * h1(k)) + h1(k + 9.0));
+		float size = 0.018 + 0.030 * h1(k + 4.0);
+		vec2 at = vec2((h1(k + 2.0) - 0.5) * 0.56 + 0.025 * sin(TIME * 1.3 + k * 2.1), -0.30 + 0.62 * life);
+		vec2 d = p - at - tilt * (0.02 + 0.05 * h1(k + 6.0));
+		float r = length(d) / size;
+		float on = smoothstep(0.0, 0.15, life) * smoothstep(1.0, 0.8, life);
+		sum.x += on * smoothstep(1.0, 0.82, r) * smoothstep(0.35, 0.95, r);
+		sum.y += on * smoothstep(0.42, 0.1, length(d / size - vec2(-0.35, 0.38)));
+	}
+	return sum;
+}
 
 vec2 ring_at(float t) {
 	int i1 = int(floor(t));
@@ -67,6 +89,7 @@ vec3 deform(vec3 u) {
 }
 
 void vertex() {
+	NORMAL = unit(NORMAL);
 	vec3 u = normalize(VERTEX);
 	vec3 ref = abs(u.z) < 0.95 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
 	vec3 ta = normalize(cross(ref, u));
@@ -90,11 +113,17 @@ void fragment() {
 	float up_lit = smoothstep(-0.35, 0.92, n.y);
 	float sss_belly = smoothstep(0.25, -0.78, n.y) * (0.35 + 0.65 * fresnel);
 
-	// Jewel-toned emerald-jade gradient: deep saturated center so eyes contrast crisply
-	// even next to bright cave shrines/lakes, with luminous subsurface edges!
-	vec3 col = mix(body_color.rgb, deep_color.rgb, pow(ndotv, 1.55) * 0.68);
-	// Subtle aquamarine shift in the lower translucent jelly belly.
-	col = mix(col, vec3(0.04, 0.34, 0.26), sss_belly * 0.35);
+	// Living jelly: a lamp in the middle, a darker skin around it, a thin bright edge. The
+	// foot sinks into shade and the crown takes a little of the cave's own hue.
+	vec3 air = cave_air();
+	float foot = smoothstep(-0.46, 0.34, v_local_p.y);
+	// The light inside swims: it stays behind when the slime starts and runs ahead when it stops.
+	vec2 slosh = clamp((slime_light.zw - slime_light.xy) * 0.22, vec2(-0.16), vec2(0.16));
+	vec2 q = (v_local_p.xy - vec2(0.0, 0.05) - slosh) / max(radius, 0.01);
+	float lamp = exp(-dot(q, q) * 1.9);
+	vec3 col = mix(deep_color.rgb, body_color.rgb, 0.35 + 0.65 * foot);
+	col = mix(col, vec3(0.02, 0.22, 0.20), sss_belly * 0.45);
+	col = in_air(col, 0.12) * mix(0.42, 1.0, smoothstep(0.10, 0.75, ndotv)) * mix(0.55, 1.0, foot);
 
 	ALBEDO = col;
 	ROUGHNESS = 0.07;
@@ -111,11 +140,23 @@ void fragment() {
 	float hl_soft = pow(max(dot(n, normalize(vec3(-0.44, 0.66, 0.61))), 0.0), 9.0);
 	float hl2 = pow(max(dot(n, normalize(vec3(0.55, -0.35, 0.72))), 0.0), 22.0);
 
-	vec3 rim = rim_color.rgb * fresnel * (0.32 + 0.62 * up_lit);
-	vec3 inner = core_color.rgb * (0.14 * pow(ndotv, 2.0) + 0.18 * sss_belly + 0.06 * inner_caustic);
-	EMISSION = (rim * 0.42 + inner + vec3(0.92, 1.0, 0.95) * (hl * 0.52 + hl_soft * 0.04 + hl2 * 0.08)) * glow * ghost_alpha;
+	vec3 rim = mix(rim_color.rgb, air * 2.6, 0.35) * pow(1.0 - ndotv, 3.2) * (0.40 + 0.75 * up_lit);
+	vec3 inner = mix(core_color.rgb, vec3(0.75, 1.0, 0.45), 0.30 * lamp) * (0.40 * lamp * ndotv + 0.07 * foot + 0.10 * sss_belly + 0.07 * inner_caustic);
+	EMISSION = (rim * 0.62 + inner + vec3(0.92, 1.0, 0.95) * (hl * 0.52 + hl_soft * 0.05 + hl2 * 0.06)) * glow * ghost_alpha;
 
 	ALPHA = clamp(mix(body_color.a, 0.97, fresnel) * ghost_alpha, 0.0, 1.0);
+
+	// Seen through: the cave behind, bent and upside down like in a drop of water.
+	float clear = (1.0 - hard) * smoothstep(0.06, 0.55, ndotv) * (0.42 + 0.30 * bouncy);
+	vec2 lens = v_local_p.xy / max(radius, 0.01);
+	vec2 bend = lens * (0.35 + 0.65 * dot(lens, lens)) * vec2(0.030, 0.052);
+	vec3 through = textureLod(behind, SCREEN_UV - vec2(bend.x, -bend.y), 2.0).rgb;
+	through *= through * 0.6 + 0.42;
+	through *= mix(vec3(0.22, 0.95, 0.42), vec3(0.26, 0.80, 0.62), bouncy);
+	vec2 bub = bubbles(v_local_p.xy, n.xy) * (1.0 - hard) * smoothstep(0.3, 0.8, ndotv);
+	ALBEDO *= 1.0 - 0.75 * clear;
+	EMISSION += (through * clear + mix(core_color.rgb, vec3(0.8, 1.0, 0.8), 0.4) * (0.20 * bub.x + 0.55 * bub.y)) * ghost_alpha;
+	ALPHA = mix(ALPHA, ghost_alpha, clear);
 
 	// 彈性: lighter, clearer rubber with a bright wet rim.
 	if (bouncy > 0.001) {
@@ -138,4 +179,14 @@ void fragment() {
 			+ vec3(0.85, 0.95, 1.0) * (hl * 0.7 + hl_soft * 0.05 + hl2 * 0.12), hard);  // wet polished sheen
 		ALPHA = mix(ALPHA, ghost_alpha, hard);
 	}
+	if (frail > 0.001) {
+		float skin = pow(1.0 - ndotv, 1.5);
+		vec3 film = mix(core_color.rgb, vec3(0.70, 1.0, 0.85), 0.35 + 0.4 * skin);
+		ALBEDO *= 1.0 - 0.8 * frail;
+		EMISSION = mix(EMISSION, film * (0.34 + 0.75 * skin + 0.18 * up_lit) + vec3(0.9, 1.0, 0.95) * hl, frail);
+		ALPHA = mix(ALPHA, clamp(0.34 + 0.70 * skin + hl, 0.0, 1.0), frail);
+	}
+	// Never below black: the glow would make a flash of it.
+	ALBEDO = max(ALBEDO, vec3(0.0));
+	EMISSION = max(EMISSION, vec3(0.0));
 }

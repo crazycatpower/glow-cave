@@ -19,8 +19,8 @@ var _globs: Array[Glob] = []
 var _exclude: Array[RID] = []
 
 static var _glob_mesh: SphereMesh
-static var _glob_mat: StandardMaterial3D
-static var _stain_mat: StandardMaterial3D
+static var _glob_mat: ShaderMaterial
+static var _stain_mat: ShaderMaterial
 static var _all_stains: Array[MeshInstance3D] = []
 
 
@@ -43,22 +43,10 @@ static func _ensure_resources() -> void:
 		_glob_mesh.rings = 6
 
 	if _glob_mat == null:
-		_glob_mat = StandardMaterial3D.new()
-		_glob_mat.albedo_color = Color(0.16, 0.76, 0.34, 0.88)
-		_glob_mat.emission_enabled = true
-		_glob_mat.emission = Color(0.24, 0.88, 0.40)
-		_glob_mat.emission_energy_multiplier = 0.48
-		_glob_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_glob_mat.roughness = 0.12
-
-	if _stain_mat == null:
-		_stain_mat = StandardMaterial3D.new()
-		_stain_mat.albedo_color = Color(0.14, 0.70, 0.30, 0.78)
-		_stain_mat.emission_enabled = true
-		_stain_mat.emission = Color(0.18, 0.74, 0.34)
-		_stain_mat.emission_energy_multiplier = 0.30
-		_stain_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_stain_mat.roughness = 0.14
+		_glob_mat = ShaderMaterial.new()
+		_glob_mat.shader = preload("res://shaders/goo.gdshader")
+		_stain_mat = _glob_mat.duplicate()
+		_stain_mat.set_shader_parameter("pool", 1.0)
 
 
 func _emit_globs(count: int) -> void:
@@ -158,6 +146,6 @@ static func _place_stain(m: MeshInstance3D, pos: Vector3, normal: Vector3, radiu
 	# Track global stain cap so repeated deaths never hurt framerate.
 	_all_stains.append(m)
 	while _all_stains.size() > MAX_WORLD_STAINS:
-		var old: MeshInstance3D = _all_stains.pop_front()
+		var old: Variant = _all_stains.pop_front()  # may have gone with the scene it was in
 		if is_instance_valid(old):
 			old.queue_free()

@@ -60,26 +60,15 @@ func _rebuild() -> void:
 
 	var s := crystal_scale
 	# Deep jewel-toned translucent crystal shell (dark rich albedo so facets catch crisp speculars without looking chalky).
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(crystal_color.r * 0.22, crystal_color.g * 0.36, crystal_color.b * 0.48, 0.88)
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.emission_enabled = true
-	mat.emission = crystal_color
-	mat.emission_energy_multiplier = 0.44
-	mat.roughness = 0.06
-	mat.metallic = 0.24
-	mat.clearcoat_enabled = true
-	mat.clearcoat = 0.92
-	mat.clearcoat_roughness = 0.06
-	mat.rim_enabled = true
-	mat.rim = 0.82
-	mat.rim_tint = 0.90
+	var mat := Sculpt.facet(crystal_color * 1.15, 1.15 * crystal_scale, -0.25)
+
+	mat.set_shader_parameter("inner", 1.0)
 
 	var core_mat := StandardMaterial3D.new()
 	core_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	core_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	core_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	core_mat.albedo_color = Color(crystal_color.r * 0.95 + 0.25, crystal_color.g * 0.95 + 0.25, crystal_color.b * 0.95 + 0.25, 0.72)
+	core_mat.albedo_color = Color(crystal_color.r * 0.8 + 0.08, crystal_color.g * 0.8 + 0.08, crystal_color.b * 0.8 + 0.08, 0.16)
 
 	# Grounding mossy rock collar at base so shards emerge organically from the stone floor.
 	var base_rock := MeshInstance3D.new()
@@ -128,7 +117,7 @@ func _rebuild() -> void:
 	# Soft radial bioluminescent halo behind the crystal cluster.
 	var hmat := ShaderMaterial.new()
 	hmat.shader = MOTE_SHADER
-	hmat.set_shader_parameter("tint", Color(crystal_color.r * 1.15, crystal_color.g * 1.15, crystal_color.b * 1.15, 0.42))
+	hmat.set_shader_parameter("tint", Color(crystal_color.r * 1.15, crystal_color.g * 1.15, crystal_color.b * 1.15, 0.26))
 	hmat.set_shader_parameter("core_sharpness", 2.6)
 	hmat.set_shader_parameter("halo_strength", 0.85)
 	var hquad := QuadMesh.new()

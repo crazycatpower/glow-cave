@@ -18,6 +18,9 @@ func run() -> void:
 	await physics_frame
 	await physics_frame
 	var p: Player = world.player
+	assert(world.director.active)
+	world.director.skip()
+	assert(not world.director.active and p.is_physics_processing())
 	assert(p.fledgling and not p.has_ceiling and not p.has_elastic)
 	assert(not p._can_stick(Vector3.DOWN,null))
 	assert(p._form_tentacle_range() <= 4.2)
@@ -59,7 +62,10 @@ func run() -> void:
 	Input.action_release("tentacle")
 	print("peak ",peak," slipped ",world.slipped," opened ",world.opened," arrived ",world.arrived," final ",p.global_position)
 	var ok: bool = peak > 68 and peak < 78 and world.slipped and world.opened and world.arrived and p.global_position.y < 46 and world.leaving
-	await create_timer(3.0).timeout
+	for i in 160:  # the bell, the light, the giant opening its eye
+		if FileAccess.file_exists(marker):
+			break
+		await create_timer(0.1).timeout
 	ok = ok and FileAccess.file_exists(marker) and current_scene != null and current_scene.scene_file_path == "res://scenes/main.tscn" and WorldZone.stage_zones.is_empty()
 	print("VILLAGE PASS" if ok else "VILLAGE FAIL")
 	paused = false

@@ -37,4 +37,6 @@ void fragment() {
 	dust += mote(world*0.32 + vec2(0.06,-0.057)*TIME,0.13) * 0.64;
 	ALBEDO = glow * shaft * falloff * 0.19 + mix(glow,vec3(1.0,0.73,0.39),0.45) * dust * (0.36+shaft*2.0);
 	ALPHA = strength;
+	// Never below black: the glow would make a flash of it.
+	ALBEDO = max(ALBEDO, vec3(0.0));
 }

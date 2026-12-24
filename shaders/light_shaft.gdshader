@@ -26,4 +26,6 @@ void fragment() {
 
 	float a = edge_x * fade_top * fade_bot * rays * breathe * view_fade * shaft_color.a;
 	ALBEDO = shaft_color.rgb * a;
+	// Never below black: the glow would make a flash of it.
+	ALBEDO = max(ALBEDO, vec3(0.0));
 }

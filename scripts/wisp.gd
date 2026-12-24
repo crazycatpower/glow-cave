@@ -15,8 +15,8 @@ var _home := Vector3.ZERO
 var _t := 0.0
 var _flee := Vector3.ZERO
 var _light: OmniLight3D
-var _wing_l: MeshInstance3D
-var _wing_r: MeshInstance3D
+var _wing_l: Node3D
+var _wing_r: Node3D
 
 
 func _ready() -> void:
@@ -35,47 +35,31 @@ func _build() -> void:
 
 	var core := MeshInstance3D.new()
 	var sph := SphereMesh.new()
-	sph.radius = 0.09
-	sph.height = 0.18
+	sph.radius = 0.045
+	sph.height = 0.15
 	sph.radial_segments = 10
 	sph.rings = 6
 	core.mesh = sph
 	core.material_override = core_mat
 	core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	core.rotation.x = 0.4
 	add_child(core)
 
 	var hmat := ShaderMaterial.new()
 	hmat.shader = MOTE_SHADER
-	hmat.set_shader_parameter("tint", Color(color.r * 1.15, color.g * 1.15, color.b * 1.15, 0.65))
-	hmat.set_shader_parameter("core_sharpness", 3.8)
+	hmat.set_shader_parameter("tint", Color(color.r * 1.15, color.g * 1.15, color.b * 1.15, 0.12))
+	hmat.set_shader_parameter("core_sharpness", 2.4)
 	hmat.set_shader_parameter("halo_strength", 0.90)
 	var hquad := QuadMesh.new()
-	hquad.size = Vector2(0.72, 0.72)
+	hquad.size = Vector2(0.95, 0.95)
 	var halo := MeshInstance3D.new()
 	halo.mesh = hquad
 	halo.material_override = hmat
 	halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(halo)
 
-	var wing_mat := StandardMaterial3D.new()
-	wing_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	wing_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	wing_mat.albedo_color = Color(color.r, color.g, color.b, 0.55)
-	wing_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-
-	_wing_l = MeshInstance3D.new()
-	_wing_l.mesh = _make_wing_mesh(-1.0)
-	_wing_l.material_override = wing_mat
-	_wing_l.position = Vector3(-0.04, 0.03, 0.0)
-	_wing_l.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(_wing_l)
-
-	_wing_r = MeshInstance3D.new()
-	_wing_r.mesh = _make_wing_mesh(1.0)
-	_wing_r.material_override = wing_mat
-	_wing_r.position = Vector3(0.04, 0.03, 0.0)
-	_wing_r.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(_wing_r)
+	_wing_l = _wings(-1.0)
+	_wing_r = _wings(1.0)
 
 	_light = OmniLight3D.new()
 	_light.light_color = Color(minf(color.r, 1.0), minf(color.g, 1.0), minf(color.b, 1.0))
@@ -86,18 +70,22 @@ func _build() -> void:
 	add_child(_light)
 
 
-func _make_wing_mesh(side: float) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var root := Vector3(0.0, 0.0, 0.0)
-	var upper := Vector3(side * 0.10, 0.068, 0.0)
-	var tip := Vector3(side * 0.23, 0.032, 0.0)
-	var lower := Vector3(side * 0.11, -0.042, 0.0)
-	st.set_normal(Vector3.BACK)
-	st.add_vertex(root); st.add_vertex(upper); st.add_vertex(tip)
-	st.add_vertex(root); st.add_vertex(tip); st.add_vertex(lower)
-	st.generate_normals()
-	return st.commit()
+## The two clear wings of one side, on a hinge at the back.
+func _wings(side: float) -> Node3D:
+	var hinge := Node3D.new()
+	hinge.position = Vector3(side * 0.02, 0.03, 0.0)
+	add_child(hinge)
+	var near := Color(color.r, color.g, color.b, 0.55)
+	var far := Color(color.r, color.g, color.b, 0.12)
+	var fore: Array[Vector2] = [Vector2(side * 0.01, 0.01), Vector2(side * 0.10, 0.085), Vector2(side * 0.22, 0.13), Vector2(side * 0.27, 0.10), Vector2(side * 0.18, 0.03), Vector2(side * 0.01, -0.005)]
+	var hind: Array[Vector2] = [Vector2(side * 0.01, 0.0), Vector2(side * 0.12, 0.0), Vector2(side * 0.17, -0.045), Vector2(side * 0.10, -0.06), Vector2(side * 0.01, -0.02)]
+	for rim: Array[Vector2] in [fore, hind]:
+		var wing := MeshInstance3D.new()
+		wing.mesh = Sculpt.fan(Vector2.ZERO, rim, near, far)
+		wing.material_override = Sculpt.gauze()
+		wing.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		hinge.add_child(wing)
+	return hinge
 
 
 func _process(delta: float) -> void:

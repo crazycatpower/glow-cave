@@ -114,10 +114,9 @@ func update(point: Vector2) -> void:
 		route.append(Vector2(p.x,p.y))
 
 
-func direction(point: Vector2) -> String:
+## Which way the route leaves `point`; zero at the goal or without a route.
+func heading(point: Vector2) -> Vector2:
 	if route.is_empty():
-		return ""
+		return Vector2.ZERO
 	var delta := route[mini(3,route.size()-1)] - point
-	if delta.length_squared() < 2:
-		return "附近"
-	return ["→","↘","↓","↙","←","↖","↑","↗"][posmod(roundi(-delta.angle()*4.0/PI),8)]
+	return Vector2.ZERO if delta.length_squared() < 2 else Vector2(delta.x, -delta.y).normalized()

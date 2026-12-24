@@ -46,7 +46,7 @@ func _process(delta: float) -> void:
 		_cap_root.scale = Vector3(sx, _stretch, sx)
 	if _light:
 		var flash := maxf(absf(_stretch - 1.0) * 3.0, 0.0)
-		_light.light_energy = 1.65 + 0.24 * sin(_t * 2.2) + flash * 1.5
+		_light.light_energy = 0.75 + 0.24 * sin(_t * 2.2) + flash * 1.5
 
 
 func _rebuild() -> void:
@@ -55,43 +55,16 @@ func _rebuild() -> void:
 		c.queue_free()
 
 	var s := mushroom_scale
-	var stem_mat := StandardMaterial3D.new()
-	stem_mat.albedo_color = Color(0.34, 0.44, 0.52)
-	stem_mat.emission_enabled = true
-	stem_mat.emission = cap_color.lerp(Color(0.35, 0.85, 0.95), 0.45)
-	stem_mat.emission_energy_multiplier = 0.22
-	stem_mat.roughness = 0.62
-	stem_mat.rim_enabled = true
-	stem_mat.rim = 0.55
-
-	var cap_mat := StandardMaterial3D.new()
-	cap_mat.albedo_color = cap_color.darkened(0.34)
-	cap_mat.emission_enabled = true
-	cap_mat.emission = cap_color
-	cap_mat.emission_energy_multiplier = 0.48
-	cap_mat.roughness = 0.22
-	cap_mat.clearcoat_enabled = true
-	cap_mat.clearcoat = 0.55
-	cap_mat.clearcoat_roughness = 0.14
-	cap_mat.rim_enabled = true
-	cap_mat.rim = 0.85
-	cap_mat.rim_tint = 0.8
-	cap_mat.backlight_enabled = true
-	cap_mat.backlight = cap_color.lightened(0.25)
-
-	var gill_mat := StandardMaterial3D.new()
-	gill_mat.albedo_color = cap_color.lightened(0.25)
-	gill_mat.emission_enabled = true
-	gill_mat.emission = cap_color.lerp(Color(1.0, 0.86, 0.98), 0.48)
-	gill_mat.emission_energy_multiplier = 1.05
-	gill_mat.roughness = 0.35
-
-	var spot_mat := StandardMaterial3D.new()
-	spot_mat.albedo_color = cap_color.lightened(0.45)
-	spot_mat.emission_enabled = true
-	spot_mat.emission = cap_color.lerp(Color(1.0, 0.96, 1.0), 0.68)
-	spot_mat.emission_energy_multiplier = 1.15
-	spot_mat.roughness = 0.25
+	var stem_mat := Sculpt.lit(Color(0.20, 0.23, 0.32), 0.25, 0.45, 0.35)
+	var hue := Vector3(cap_color.r, cap_color.g, cap_color.b) / maxf(cap_color.r, maxf(cap_color.g, cap_color.b))
+	# The same velvet as the giant mushrooms, brighter: this one is alive to the touch.
+	var cap_mat := ShaderMaterial.new()
+	cap_mat.shader = preload("res://shaders/fungus_cap.gdshader")
+	cap_mat.set_shader_parameter("tint", hue * 0.80)
+	cap_mat.set_shader_parameter("radius", 0.90 * s)
+	cap_mat.set_shader_parameter("spots", 1.0)
+	var gill_mat := Sculpt.lit(Color(hue.x, hue.y, hue.z) * 0.55, 0.8, 0.25, 0.55)
+	var spot_mat := Sculpt.lit(Color(hue.x, hue.y, hue.z).lerp(Color.WHITE, 0.25) * 0.62, 0.7, 0.2, 0.6)
 
 	# 1. Gracefully curved bulbous-base organic mushroom stem + tiny side baby-shroom!
 	var stem := MeshInstance3D.new()
@@ -164,7 +137,7 @@ func _rebuild() -> void:
 	# 5. Soft OmniLight3D + gentle drifting spore motes under the gills.
 	_light = OmniLight3D.new()
 	_light.light_color = cap_color
-	_light.light_energy = 1.65
+	_light.light_energy = 0.75
 	_light.omni_range = 6.8 * s
 	_light.omni_attenuation = 1.4
 	_light.position = Vector3(0.0, 0.88 * s, 0.55)

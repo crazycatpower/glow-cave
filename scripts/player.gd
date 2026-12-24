@@ -34,6 +34,8 @@ signal latch_pulled
 signal locked_form(id: String)
 var growing := false
 var has_hard := true
+## Shadow membranes only give way while the slime carries light (stage 7).
+var needs_light := false
 var wall_grip := 1.0
 var _slip_time := 0.0
 var pull_latch: Marker3D
@@ -154,6 +156,8 @@ var _rope_vis: SlimeGooRope
 var _mouse_aim_t := 0.0       # mouse moved recently: aim the tentacle with it
 
 var _glow_boost := 0.0
+## Seconds a soaked-up light lasts.
+var glow_time := 60.0
 var _glow_color := Color(0.35, 0.92, 0.88)
 var _base_glow_color := Color(0.35, 0.92, 0.88)
 var _base_glow_energy := 1.35
@@ -173,7 +177,15 @@ var mist_guard := false
 var _invuln := 0.0
 var _cam_offset := Vector3(0.0, 1.4, 23.5)
 var _cam_world := Vector3.ZERO
+var cave: CaveLevel  # the map around it: the camera looks for something to see
+var _cam_lift := 0.0
+var _shake_t := 0.0
+var _cam_cell := Vector2i(-999, -999)
+var _cam_want := 0.0
+## Height the camera keeps to (a boss arena shown from floor to roof); NAN follows the slime.
+var cam_height := NAN
 var _shake := 0.0
+var _wake := Vector2(0.0, -9999.0)  # the glow it leaves in the plants behind it
 var _hitstop := 0.0
 var _step_dist := 0.0
 var _g_vis := 20.0
@@ -207,6 +219,9 @@ func _ready() -> void:
 	_cam_world = global_position + _cam_offset
 	camera.global_position = _cam_world
 	_build_aim_line()
+	var wake := SlimeWake.new()
+	wake.body = self
+	add_child(wake)
 	_rope_vis = SlimeGooRope.new()
 	_rope_vis.name = "GooRope"
 	add_child(_rope_vis)
@@ -272,6 +287,10 @@ func _build_aim_line() -> void:
 	_aim_hit_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_aim_hit_ring.visible = false
 	_aim_root.add_child(_aim_hit_ring)
+
+
+func _exit_tree() -> void:
+	RenderingServer.global_shader_parameter_set("slime_light", Vector4(0.0, -9999.0, 0.0, -9999.0))
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -389,7 +408,7 @@ func _release_sling() -> void:
 
 	_let_go(Vector3.ZERO)
 	if was_anchor:
-		_anchor_cd = 0.5
+		_anchor_cd = 0.12
 	if absf(dir.x) > 0.12:
 		facing = 1 if dir.x > 0.0 else -1
 	velocity = dir * spd
@@ -635,6 +654,9 @@ func take_hit(from: Vector3) -> void:
 	_play_sfx("hurt", -3.0, randf_range(1.05, 1.2))
 	FX.burst_3d(get_parent(), _center(), Color(0.32, 1.1, 1.08, 0.85), 12,
 		Vector2(2.5, 6.0), away, 120.0, -18.0, Vector2(0.3, 0.7), 0.5, true)
+	# A little of it is knocked off, and the plants around flinch in its light.
+	SlimeSplatterScript.spawn_at(get_parent(), _center(), [get_rid()], 7)
+	LightWave.send(get_parent(), _center(), 0.75, 8.0, 0.7)
 
 
 ## Bounce mushrooms fling the slime straight up (scaled for the slow, floaty fall).
@@ -728,6 +750,10 @@ func try_assimilate(target: Vector3) -> bool:
 		return false
 	if global_position.distance_to(target) > 4.0:
 		return false
+	if needs_light and _glow_boost <= 0.0:
+		visual.squash(1.12)
+		_play_sfx("bump", -7.0, 0.7)
+		return false
 	_absorb_fx(target, Color(0.55, 0.3, 1.0))
 	return true
 
@@ -741,7 +767,8 @@ func _physics_process(delta: float) -> void:
 
 	if _invuln > 0.0:
 		_invuln = maxf(_invuln - delta, 0.0)
-		visual.visible = (int(_invuln * 18.0) % 2) == 0 or _invuln <= 0.0
+		visual.visible = true
+		visual.set_frail(_invuln if _invuln < 90.0 else 0.0)  # a scene holds it at 99
 
 	var input := Vector2(Input.get_axis("move_left", "move_right"), Input.get_axis("move_down", "move_up"))
 	if input.length() < 0.25:
@@ -1172,7 +1199,7 @@ func _stick(cn: Vector3, pre: Vector3) -> void:
 func _let_go(push: Vector3) -> void:
 	_stuck = false
 	if _anchored:
-		_anchor_cd = 0.4
+		_anchor_cd = 0.12  # the crystal just left stays dark for a second by itself
 	_anchored = false
 	_charging = false
 	_regrab = 0.25
@@ -1189,7 +1216,7 @@ func _launch(input: Vector2, c: float) -> void:
 	_let_go(Vector3.ZERO)
 	_hide_aim_line()
 	if was_anchor:
-		_anchor_cd = 0.5
+		_anchor_cd = 0.12
 	velocity = dir * spd
 	_regrab = 0.16
 	_launch_t = 0.5 if c > 0.5 else 0.0
@@ -1919,6 +1946,7 @@ func _try_absorb_crystal() -> void:
 	_glow_boost = 1.0
 	_glow_color = col
 	_absorb_fx(best.global_position + Vector3(0.0, 0.6, 0.0), col)
+	LightWave.send(self, global_position, 0.6, 8.0, 1.2)
 
 
 func _absorb_fx(from: Vector3, col: Color) -> void:
@@ -1944,7 +1972,7 @@ func _after_move(delta: float, input: Vector2) -> void:
 
 	# Light soaked up with 同化 fades slowly back to the slime's own glow.
 	if glow:
-		_glow_boost = maxf(_glow_boost - delta / 60.0, 0.0)
+		_glow_boost = maxf(_glow_boost - delta / glow_time, 0.0)
 		var k := smoothstep(0.0, 0.25, _glow_boost)
 		glow.light_color = _base_glow_color.lerp(_glow_color, k)
 		glow.light_energy = _base_glow_energy + 1.6 * k
@@ -1960,16 +1988,22 @@ func _after_move(delta: float, input: Vector2) -> void:
 			look = v * 5.2
 	else:
 		_look_timer = 0.0
-	var target_off := Vector3(facing * 1.6, 1.2 + look, 23.5)
+	_cam_lift = lerpf(_cam_lift, _view_lift(), 1.0 - exp(-1.5 * delta))
+	var target_off := Vector3(facing * 1.6, 1.2 + _cam_lift + look, 23.5)
 	if not _stuck and not _anchored:
 		target_off.x += clampf(velocity.x * 0.18, -2.6, 2.6)  # look ahead while flying / swinging
 	_cam_offset = _cam_offset.lerp(target_off, 1.0 - exp(-2.6 * delta))
 	var desired := global_position + _cam_offset
+	if not is_nan(cam_height):
+		desired.y = cam_height
 	desired.x = clampf(desired.x, level_bounds.position.x + 15.5, level_bounds.end.x - 15.5)
 	desired.y = clampf(desired.y, level_bounds.position.y + 8.5, level_bounds.end.y - 8.5)
 	_cam_world = _cam_world.lerp(desired, 1.0 - exp(-5.0 * delta))
 	_shake = move_toward(_shake, 0.0, delta * 1.1)
-	var jitter := Vector3(randf_range(-1, 1), randf_range(-1, 1), 0.0) * _shake
+	# The ground shudders: a heavy sway that dies away, not a flicker from frame to frame.
+	_shake_t = _shake_t + delta if _shake > 0.0 else 0.0
+	var jitter := Vector3(sin(_shake_t * 47.0) + 0.5 * sin(_shake_t * 83.0 + 1.3),
+		cos(_shake_t * 41.0 + 0.4) + 0.5 * sin(_shake_t * 71.0), 0.0) * (0.62 * _shake * smoothstep(0.0, 0.05, _shake))
 	camera.global_position = _cam_world + jitter
 	var look_target := Vector3(
 		lerpf(_cam_world.x, global_position.x, 0.22),
@@ -2034,6 +2068,9 @@ func _after_move(delta: float, input: Vector2) -> void:
 	visual.set_surface_normal(Vector2(_n.x, _n.y) if _stuck else Vector2.UP)
 	if GRASS_MAT:
 		GRASS_MAT.set_shader_parameter("player_pos", global_position)
+	var here := Vector2(global_position.x, global_position.y + 0.5)
+	_wake = here if _wake.distance_to(here) > 14.0 else _wake.lerp(here, 1.0 - exp(-1.1 * delta))
+	RenderingServer.global_shader_parameter_set("slime_light", Vector4(here.x, here.y, _wake.x, _wake.y))
 
 	if not _dead and not _warping and global_position.y < kill_y:
 		_hazard_loss()
@@ -2056,9 +2093,40 @@ func _splat_at(pos: Vector3, strength: float) -> void:
 	splat.global_position = pos
 	splat.amount = maxi(4, int(14 * strength))
 	splat.restart()
+	if strength > 0.32:
+		LightWave.touch(self, pos, clampf(strength, 0.0, 1.0))  # the moss feels it
+
+
+## Over thick rock the picture lifts, so half of it isn't solid ground; where there is
+## anything to see below (a drop, a pool, thorns) it comes back down.
+func _view_lift() -> float:
+	if cave == null:
+		return 0.0
+	var at := Vector2i(floori((global_position.x - CaveLevel.X0) / CaveLevel.CELL),
+		floori((CaveLevel.Y_TOP - global_position.y) / CaveLevel.CELL))
+	if at == _cam_cell:
+		return _cam_want
+	_cam_cell = at
+	var ground := at.y + 1
+	while ground < at.y + 7 and not cave.solid(at.x, ground):
+		ground += 1
+	var below := 0.0
+	var above := 0.0
+	for c in range(at.x - 7, at.x + 8):
+		var near := 1.0 if absi(c - at.x) < 6 else 0.5
+		for k in 4:
+			if not cave.solid(c, ground + k) and not cave.is_slope(c, ground + k):
+				below += near / 52.0
+			if not cave.solid(c, at.y - 4 - k):
+				above += near / 52.0
+	_cam_want = 3.2 * (1.0 - smoothstep(0.02, 0.20, below)) * smoothstep(0.12, 0.45, above) \
+		* (1.0 - smoothstep(3.0, 6.0, float(ground - at.y)))
+	return _cam_want
 
 
 func reset_camera() -> void:
+	_cam_lift = _view_lift()
+	_cam_offset.y = 1.2 + _cam_lift
 	_cam_world = global_position + _cam_offset
 	_cam_world.x = clampf(_cam_world.x, level_bounds.position.x + 15.5, level_bounds.end.x - 15.5)
 	_cam_world.y = clampf(_cam_world.y, level_bounds.position.y + 8.5, level_bounds.end.y - 8.5)

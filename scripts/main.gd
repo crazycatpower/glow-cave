@@ -12,26 +12,24 @@ const PauseFrameScript := preload("res://scripts/pause_frame.gd")
 @onready var world_env: WorldEnvironment = $WorldEnvironment
 @onready var backdrop: CaveBackdrop = $Backdrop
 @onready var fade: ColorRect = $UI/Fade
-@onready var hint: Label = $UI/Hint
 @onready var area_title: Label = $UI/AreaTitle
-@onready var orb_label: Label = $UI/OrbCounter
-@onready var map_hint: Label = $UI/MapHint
 @onready var map_overlay: WorldMapOverlay = $UI/WorldMap
 @onready var pause_overlay: ColorRect = $UI/PauseOverlay
-@onready var banner_label: Label = $UI/RelicBanner
 
 const SpringPage := preload("res://scripts/spring_page.gd")
+## What the lost lights are called, their colours, and what each one gives back.
 const FIREFLIES := {
-	"elastic": ["小浪", "「我在水底喊了好久。你聽見了呀！」", Color("63ebff")],
-	"ceiling": ["阿藤", "「我一直倒掛在這裡，怕你抬頭找不到我。」", Color("ca9aff")],
-	"assimilate": ["燈芯", "「最後一點火，我留著等你回來。」", Color("ffdb85")],
+	"elastic": ["小浪", Color("63ebff")],
+	"assimilate": ["燈芯", Color("ffdb85")],
+	"ceiling": ["阿藤", Color("ca9aff")],
 }
 const HARD_COST := 6
+const HEART := "@heart#ffb454"
 const GIFTS := {
-	"elastic": "彈性　按 2 切換，按住空白鍵蓄力，鬆開彈射",
-	"ceiling": "倒掛　沿牆爬上天花板，黏力不再耗盡",
-	"assimilate": "同化　貼近紫色薄膜按 J 吸收",
-	"hard": "硬化　按 3 化為石球，貼近晶牆按 J 擊碎",
+	"elastic": ["2", ">", "*Space"],
+	"ceiling": ["up", ">", "@ceiling"],
+	"assimilate": ["J"],
+	"hard": ["3", ">", "J"],
 }
 var gauge := Line2D.new()
 const TalentPanel := preload("res://scripts/talent_panel.gd")
@@ -56,7 +54,16 @@ const TRAILS := {
 }
 var _charted: Dictionary = {}
 var _guide := preload("res://scripts/cave_route.gd").new()
-var _passage_hint := Label.new()
+var director := StageDirector.new()
+var _giant_friends := -1  # how many fireflies were home when the giant last came
+var _giant_wait := 14.0
+var _prompts := KeyPrompts.new()
+var _quest := QuestHud.new()
+var _stream := GuideStream.new()
+## Where the fireflies gather in a scene instead of around the slime.
+var _gather := Vector3.INF
+var _locked := ""          # a form just asked for that is still missing
+var _locked_left := 0.0
 var _edges := preload("res://scripts/surface_guide.gd").new()
 var _show_edges := false
 var _area_counts: Dictionary = {}
@@ -66,7 +73,6 @@ var _orbs_total := 0
 var _current_zone_id := ""
 var _target_fog := Color(0.10, 0.175, 0.255)
 var _target_ambient := Color(0.20, 0.30, 0.42)
-var _banner_tween: Tween
 var _form_hud: FormHud
 var _hearts: HeartsHud
 var _title_tween: Tween
@@ -74,11 +80,11 @@ var _title_tween: Tween
 
 func _ready() -> void:
 	get_tree().paused = false
+	_save_path = get_node("/root/Game").test_path(_save_path)
 	_base_hp = player.max_hp
 	player.level_bounds = level_rect
 	map_overlay.world_rect = level_rect
 	player.fell.connect(_on_player_fell)
-	player.abilities_changed.connect(_update_ability_hud)
 	# Form selector (黏性 / 彈性 / 硬化) in the top-left corner.
 	_form_hud = FormHud.new()
 	_form_hud.name = "FormHud"
@@ -93,6 +99,27 @@ func _ready() -> void:
 	_hearts.set_hp(player.hp, player.max_hp)
 	player.hp_changed.connect(_hearts.set_hp)
 	player.hazard_warp.connect(_on_hazard_warp)
+	for label: String in ["Hint", "OrbCounter", "MapHint", "RelicBanner"]:
+		get_node("UI/" + label).hide()
+	_quest.name = "Quest"
+	$UI.add_child(_quest)
+	$UI.move_child(_quest, 1)
+	_prompts.name = "Prompts"
+	_prompts.player = player
+	_prompts.prompts = [
+		[Rect2i(61, 34, 6, 5), Vector2(64.5, 36.3), ["left", "right", "=  ", "up"]],
+		[Rect2i(70, 32, 8, 7), Vector2(74.5, 36.0), ["Shift", ">", "@grip"]],
+	]
+	$UI.add_child(_prompts)
+	$UI.move_child(_prompts, 1)
+	$Level.add_child(_stream)
+	director.name = "Director"
+	director.process_mode = PROCESS_MODE_PAUSABLE
+	add_child(director)
+	director.hud = [_form_hud, _hearts, _quest]
+	CleanPixels.watch($WorldEnvironment)
+	director.setup(player, $UI, $WorldEnvironment.camera_attributes)
+	director.cut_made.connect(func() -> void: _enter_zone(WorldZone.zone_at(director.cam_look), true))
 
 	# Defer wiring by 1 frame so the CaveLevel props are fully in the tree.
 	_init_world.call_deferred()
@@ -102,7 +129,9 @@ func _init_world() -> void:
 	_load_world_save()
 	_guide.setup($Level/Terrain)
 	player.growing = true
-	player.locked_form.connect(func(id: String) -> void: _show_banner(_need(id), 2.0))
+	player.locked_form.connect(func(id: String) -> void:
+		_locked = id
+		_locked_left = 2.0)
 	_sync_growth()
 	gauge.width = 4
 	gauge.antialiased = true
@@ -111,16 +140,10 @@ func _init_world() -> void:
 	$UI.add_child(_edges)
 	$UI.move_child(_edges, 1)
 	_edges.setup($Level/Terrain, player.camera)
+	player.cave = $Level/Terrain
 	map_overlay.guide = _guide
 	for id: String in _broken_gates:
 		_guide.opened(id)
-	_passage_hint.position = Vector2(20, 136)
-	_passage_hint.add_theme_font_size_override("font_size", 17)
-	_passage_hint.add_theme_color_override("font_color", Color("ffe9ba"))
-	_passage_hint.add_theme_color_override("font_outline_color", Color("08162b"))
-	_passage_hint.add_theme_constant_override("outline_size", 5)
-	_passage_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	$UI.add_child(_passage_hint)
 
 	# Wire all collectible orbs (hide already-collected ones from save).
 	var orbs := get_tree().get_nodes_in_group("collectible_orb")
@@ -131,7 +154,6 @@ func _init_world() -> void:
 			orb.queue_free()
 		else:
 			orb.collected.connect(_on_orb_collected.bind(orb.name))
-	_update_orb_hud()
 	_apply_light_bonus()
 
 	# Wire all Rest Benches and register them on the automap.
@@ -150,6 +172,7 @@ func _init_world() -> void:
 		else:
 			sh.unlocked.connect(_on_relic_unlocked)
 	_refresh_map_shrines()
+	_refresh_spring_signs()
 
 	# Wire Shortcut Gates (remove already-broken gates from save).
 	for g in get_tree().get_nodes_in_group("shortcut_gate"):
@@ -172,7 +195,6 @@ func _init_world() -> void:
 			h.set_awakened_visual(_ending_seen == "true")
 		map_overlay.heart_pos = Vector2(h.global_position.x, h.global_position.y)
 
-	_update_ability_hud()
 	_refresh_form_hud()
 	player.reset_camera()
 	map_overlay.record_position(player.global_position)
@@ -189,52 +211,39 @@ func _init_world() -> void:
 		_flourish = HudFlourishScript.new()
 		_flourish.name = "HudFlourish"
 		_flourish.area_title = area_title
-		_flourish.banner_label = banner_label
-		_flourish.orb_label = orb_label
-		_flourish.map_hint = map_hint
-		_flourish.hint_label = hint
 		$UI.add_child(_flourish)
 		$UI.move_child(_flourish, 1)
 
 	pause_overlay.visible = false
-	if pause_overlay.get_node_or_null("PauseFrame") == null:
-		var pf := Control.new()
-		pf.set_script(PauseFrameScript)
-		pf.name = "PauseFrame"
-		pause_overlay.add_child(pf)
-		pause_overlay.move_child(pf, 0)
-	banner_label.modulate.a = 0.0
+	PauseFrameScript.install(pause_overlay, "幽 光 洞 窟", [
+		[["Esc"], "繼續"], [["Tab"], "地圖"], [["Q"], "離開"],
+		[["I"], "成長"], [["T"], "天賦"], [["M"], "靜音"],
+		[["1", "2", "3"], "型態"], [["Shift"], "觸手"], [["J"], "吸收"],
+		[["Space"], "放開"], [["V"], "可攀面"], [["R"], "讀取進度"], [["F3"], "選關"],
+		[["F2"], "序章"], [["Shift", "R"], "清除進度"],
+	])
 	fade.modulate.a = 1.0
 	area_title.text = start_zone.name
 	area_title.modulate.a = 0.0
-	hint.modulate.a = 0.0
 	_refresh_quest()
 	if not _intro_seen:
-		_show_page("泉 眼 的 約 定", [
-			"以前，每晚都有三隻泉螢替你照著水面。",
-			"地脈斷裂的那一夜，牠們飛出去點燈，再也沒回來。",
-			"今晚，泉眼流出了最後一滴水。",
-			"那滴水是你。你還記得牠們回家的路。",
-		], "西渡水，北攀塔，東越花傘。帶大家回泉眼下方的地脈之心。Tab 地圖，I 成長，T 天賦。")
+		_show_page("泉 眼 的 約 定", "promise")
 	var tw := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_STOP)
 	tw.tween_property(fade, "modulate:a", 0.0, 1.3)
 	tw.parallel().tween_property(area_title, "modulate:a", 1.0, 1.6).set_delay(0.5)
 	tw.tween_interval(1.8)
 	tw.tween_property(area_title, "modulate:a", 0.0, 1.3)
-	tw.parallel().tween_property(hint, "modulate:a", 1.0, 1.0)
-	tw.tween_interval(9.0)
-	tw.tween_property(hint, "modulate:a", 0.0, 2.0)
 
 
 func _process(delta: float) -> void:
 	var overlay_open := _tree_panel != null or _page != null or (map_overlay != null and map_overlay.visible) or (pause_overlay != null and pause_overlay.visible)
-	if orb_label:
-		orb_label.visible = not overlay_open
-	if map_hint:
-		map_hint.visible = not overlay_open
+	_quest.visible = not overlay_open
+	_form_hud.visible = not overlay_open
+	_hearts.visible = not overlay_open
+	_prompts.visible = not overlay_open
+	_prompts.active = not director.active and area_title.modulate.a < 0.35
 	_gauge()
-	gauge.visible = gauge.visible and not overlay_open
-	_passage_hint.visible = not overlay_open
+	gauge.visible = gauge.visible and not overlay_open and not director.active
 	_edges.visible = _show_edges and not overlay_open
 	if _flourish:
 		_flourish.hide_hud = overlay_open
@@ -245,20 +254,26 @@ func _process(delta: float) -> void:
 		spores.global_position = Vector3(player.global_position.x, player.global_position.y, -1.5)
 	map_overlay.record_position(player.global_position)
 	_update_guide()
-	_chart_trail()
+	_offer_signs(delta)
+	if not director.active:
+		_chart_trail()
 	var i := 0
 	for anchor: Node3D in _friends.values():
 		var target := player.global_position + Vector3((i - (_friends.size() - 1) * 0.5) * 1.25, 1.75 + (i % 2) * 0.55, 0.5)
+		if _gather != Vector3.INF:  # circling something in a scene
+			var turn := Time.get_ticks_msec() * 0.0022 + i * TAU / _friends.size()
+			target = _gather + Vector3(cos(turn) * 1.7, sin(turn * 0.7) * 0.5, sin(turn) * 0.9 + 0.6)
 		anchor.global_position = anchor.global_position.lerp(target, 1.0 - exp(-delta * (5.0 - i)))
 		i += 1
 
+	_await_giant(delta)
+
 	# Seamless biome detection + fog/ambient tint interpolation.
-	var z := WorldZone.zone_at(player.global_position)
+	var z := WorldZone.zone_at(director.cam_look if director.active else player.global_position)
 	if z.id != _current_zone_id and _current_zone_id != "":
-		_current_zone_id = z.id
-		_target_fog = z.fog
-		_target_ambient = z.ambient
-		_show_region_title(z.name)
+		_enter_zone(z)
+		if not director.active:
+			_show_region_title(z.name)
 
 	if world_env and world_env.environment:
 		var env := world_env.environment
@@ -274,6 +289,36 @@ func _process(delta: float) -> void:
 			backdrop.blend_vista(_current_zone_id, rate, _ending_seen != "")
 
 
+## The giant comes by once more for every firefly brought home, a further stretch of its
+## lamps burning each time.
+func _await_giant(delta: float) -> void:
+	_giant_wait -= delta
+	if _giant_wait > 0.0 or director.active:
+		return
+	_giant_wait = 0.5
+	if _friends.size() == _giant_friends or not (player.is_on_floor() or player._stuck) \
+			or not Colossus.room_at($Level/Terrain, player.global_position):
+		return
+	_giant_friends = _friends.size()
+	_giant_wait = 40.0
+	var giant := Colossus.pass_by(self, 1.0 if _giant_friends % 2 == 0 else -1.0, _giant_friends / 3.0)
+	$"/root/SFX".play("well_bell", -10.0, 0.34)
+	giant.eye_passed.connect(func() -> void:
+		player.visual.wonder = giant
+		LightWave.send(self, player.global_position, 0.7, 34.0, 3.4))
+
+
+## Tints the air for a region; at once when a scene cuts to another place.
+func _enter_zone(zone: Dictionary, at_once := false) -> void:
+	_current_zone_id = zone.id
+	_target_fog = zone.fog
+	_target_ambient = zone.ambient
+	if at_once:
+		world_env.environment.fog_light_color = _target_fog
+		world_env.environment.ambient_light_color = _target_ambient
+		backdrop.blend_vista(_current_zone_id, 1.0, _ending_seen != "")
+
+
 func _chart_trail() -> void:
 	if _charted.size() == TRAILS.size():
 		return
@@ -286,7 +331,8 @@ func _chart_trail() -> void:
 		map_overlay.reveal_passage(bounds.get_center())
 		_save_world_state()
 		_play_call()
-		_show_banner("發現「%s」  ·  %d / 3\n附近地形已顯示在 Tab 地圖上" % [trail, _charted.size()], 2.6)
+		_show_region_title(trail)
+		_quest.nudge_map()
 		return
 
 
@@ -320,6 +366,13 @@ func _open_talents() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if director.active and _page == null:
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.physical_keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_ESCAPE]:
+				director.skip()
+			else:
+				director.hint_skip()
+		return
 	if map_overlay.visible and map_overlay.select_spring(event):
 		_travel()
 		return
@@ -332,6 +385,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				if not _intro_seen:
 					_intro_seen = true
 					_save_world_state()
+					_play_opening()
 			return
 		match event.physical_keycode:
 			KEY_T:
@@ -344,6 +398,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_tree().paused = false
 				get_tree().set_meta("replay_village", true)
 				get_tree().change_scene_to_file("res://scenes/village.tscn")
+			KEY_F3:
+				get_node("/root/Game").goto_title()
 			KEY_V:
 				if not get_tree().paused:
 					_show_edges = not _show_edges
@@ -372,8 +428,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_Q:
 				if pause_overlay.visible:
 					get_tree().quit()
-			KEY_F1:
-				hint.modulate.a = 1.0 if hint.modulate.a < 0.5 else 0.0
 			KEY_M:
 				if has_node("/root/SFX"):
 					get_node("/root/SFX").toggle_mute()
@@ -392,8 +446,6 @@ func _toggle_pause() -> void:
 
 
 func _show_region_title(region_name: String) -> void:
-	if banner_label and banner_label.modulate.a > 0.05:
-		return
 	if _title_tween and _title_tween.is_running():
 		_title_tween.kill()
 	area_title.text = region_name
@@ -404,35 +456,108 @@ func _show_region_title(region_name: String) -> void:
 	_title_tween.tween_property(area_title, "modulate:a", 0.0, 1.1)
 
 
-func _show_banner(text: String, duration := 3.6) -> void:
-	if _title_tween and _title_tween.is_running():
-		_title_tween.kill()
-	if area_title:
-		area_title.modulate.a = 0.0
-	if _banner_tween and _banner_tween.is_running():
-		_banner_tween.kill()
-	banner_label.text = text
-	banner_label.modulate.a = 0.0
-	_banner_tween = create_tween()
-	_banner_tween.tween_property(banner_label, "modulate:a", 1.0, 0.45)
-	_banner_tween.tween_interval(duration)
-	_banner_tween.tween_property(banner_label, "modulate:a", 0.0, 0.9)
-
-
 const ABILITIES := ["elastic", "ceiling", "assimilate", "hard"]
 const ABILITY_NAMES := {"elastic": "彈性", "ceiling": "倒掛", "assimilate": "同化", "hard": "硬化"}
 
 
-func _show_page(heading: String, lines: Array[String], prompt: String) -> void:
+## Opens a story page: "promise", "glimmer", "home", "stars" or "growth" (see SpringPage).
+func _show_page(heading: String, story: String) -> void:
 	_play_call()
 	_page = SpringPage.new()
 	_page.heading = heading
-	_page.lines = lines
-	_page.prompt = prompt
-	for id: String in _friends:
-		_page.lights.append(FIREFLIES[id][2])
+	_page.story = story
+	for id: String in FIREFLIES:
+		_page.fireflies.append(FIREFLIES[id][1])
+		_page.found.append(_friends.has(id))
+		if _friends.has(id):
+			_page.lights.append(FIREFLIES[id][1])
+	_page.orbs = _collected_orbs.size()
+	_page.orbs_total = _orbs_total
 	$UI.add_child(_page)
 	get_tree().paused = true
+
+
+# ---- scenes ----
+
+func _scene() -> Tween:
+	if director.active:
+		director.skip()
+	return director.start()
+
+
+## The camera's resting view of the slime, as a place to look at.
+func _home_shot(cut := true) -> void:
+	var home := player.global_position + Vector3(0.0, 1.2, 0.0)
+	if cut:
+		director.cut(home, player.camera.fov, player.camera.global_position.z, 0.6)
+	else:
+		director.shot(home, player.camera.fov, 1.1, player.camera.global_position.z, 0.6)
+
+
+## Down in the dark the heart waits; then up at the spring, one drop of water.
+func _play_opening() -> void:
+	var hearts := get_tree().get_nodes_in_group("leyline_heart")
+	if hearts.is_empty():
+		return
+	var heart: Vector3 = hearts[0].global_position + Vector3(0.0, 2.2, 0.0)
+	_scene()
+	director.shot(heart, 24.0, 0.0)
+	_enter_zone(WorldZone.zone_at(heart), true)
+	director.shot(heart + Vector3(0.0, 1.4, 0.0), 33.0, 2.6)
+	director.cut(player.global_position + Vector3(0.0, 0.7, 0.0), 19.0)
+	director.wait(0.5)
+	_home_shot(false)
+	director.finish()
+
+
+## A firefly is free: it circles the slime, its gift is shown, and far away the gate that
+## leads home grinds open.
+func _play_rescue(id: String, shrine: Node3D) -> void:
+	var tint: Color = FIREFLIES[id][1]
+	var at := player.global_position
+	_scene()
+	_friends[id].global_position = shrine.global_position + Vector3(0.0, 2.6, 0.4)
+	_gather = shrine.global_position + Vector3(0.0, 3.0, 0.0)
+	director.shot(shrine.global_position + Vector3(0.0, 1.9, 0.0), 25.0, 1.1)
+	director.wait(0.9)
+	director.then(func() -> void:
+		_gather = at + Vector3(0.0, 1.5, 0.0)
+		player.visual.celebrate(1.2)
+		_show_region_title(FIREFLIES[id][0]))
+	director.shot(at + Vector3(0.0, 0.9, 0.0), 21.0, 1.3)
+	director.wait(1.0)
+	for gate in get_tree().get_nodes_in_group("shortcut_gate"):
+		if gate.keeper == id:
+			director.cut(gate.global_position, 28.0)
+			director.wait(0.25)
+			director.then(gate.raise)
+			director.wait(1.6)
+	director.then(func() -> void: _gather = Vector3.INF)
+	_home_shot()
+	director.then(func() -> void:
+		_prompts.show_card(["@%s#%s" % [Glyphs.ABILITY[id], tint.to_html(false)], "=  "] + GIFTS[id], 4.5))
+	director.finish()
+
+
+## The fireflies go to the heart, it wakes, and the light spreads.
+func _play_resonance(heart: Node3D, heading: String, story: String) -> void:
+	var core := heart.global_position + Vector3(0.0, 2.4, 0.0)
+	var tw := _scene()
+	director.shot(core, 25.0, 1.0)
+	director.then(func() -> void: _gather = core)
+	director.wait(1.3)
+	director.shot(core + Vector3(0.0, 1.0, 0.0), 40.0, 1.5, 21.0)
+	var way := Passage.open($UI, _current_zone_id, Vector2(0.5, 0.5), Color(1, 1, 1, 0), false)
+	way.ride(tw, 0.7, 1.1)
+	director.then(func() -> void:
+		_gather = Vector3.INF
+		director.dip.modulate.a = 1.0
+		get_tree().create_timer(1.4).timeout.connect(way.queue_free)
+		_show_page(heading, story))
+	tw.tween_interval(0.1)  # the page holds the scene here until it is closed
+	tw.tween_property(director.dip, "modulate:a", 0.0, 0.6)
+	_home_shot(false)
+	director.finish()
 
 
 func _play_call() -> void:
@@ -451,12 +576,12 @@ func _play_call() -> void:
 
 
 func _spawn_friend(id: String) -> void:
-	$Level/Terrain.light_return(id, FIREFLIES[id][2])
+	$Level/Terrain.light_return(id, FIREFLIES[id][1])
 	var anchor := Node3D.new()
 	$Level.add_child(anchor)
 	anchor.global_position = player.global_position
 	var light := Wisp.new()
-	light.color = FIREFLIES[id][2]
+	light.color = FIREFLIES[id][1]
 	light.flee_radius = 0.0
 	light.wander = Vector3(0.38, 0.4, 0.2)
 	light.light_energy = 0.65
@@ -477,12 +602,11 @@ func _gauge() -> void:
 	gauge.points = arc
 	gauge.default_color = Color("ff9356").lerp(Color("81ffe3"),smoothstep(0.05,0.48,player.wall_grip))
 
-func _need(id: String) -> String:
-	match id:
-		"elastic": return "西邊老碼頭下潛，找回小浪"
-		"ceiling": return "東邊花傘　找回阿藤"
-		"assimilate": return "北方鐘台　找回燈芯"
-	return "收集靈光  %d / %d" % [_collected_orbs.size(), HARD_COST]
+## What is still missing for an ability, as KeyPrompts tokens.
+func _need(id: String) -> Array:
+	if id == "hard":
+		return ["@lock", "@orb", "=%d/%d" % [_collected_orbs.size(), HARD_COST]]
+	return ["@lock", "@firefly#" + (FIREFLIES[id][1] as Color).to_html(false)]
 
 
 func _sync_growth() -> void:
@@ -499,17 +623,15 @@ func _sync_growth() -> void:
 
 
 func _show_growth() -> void:
-	var rows: Array[String] = []
-	for id: String in ABILITIES:
-		rows.append(GIFTS[id] if player.has_ability(id) else ABILITY_NAMES[id] + "　" + _need(id))
-	var count := _collected_orbs.size()
-	var life := "靈光已集滿" if count >= _orbs_total else "再集 %d 道靈光，生命上限 +1" % (12 - count % 12)
-	var grip := "永久黏附" if player.has_ceiling else "黏力耗盡前停下可恢復"
-	_show_page("泉螢同行  %d / 3" % _friends.size(), rows,
-		"生命上限 %d　·　%s　·　黏性觸手 %.1f 米　·　%s" % [player.max_hp, life, player.tentacle_range, grip])
+	_show_page("", "growth")
 	_page.growth = true
+	_page.hearts = player.max_hp
+	_page.reach = player.tentacle_range
 	for id: String in ABILITIES:
 		_page.learned.append(player.has_ability(id))
+		_page.names.append(ABILITY_NAMES[id])
+		_page.cards.append(GIFTS[id])
+		_page.needs.append(_need(id))
 
 
 func _apply_light_bonus(announce := false, respec := false) -> void:
@@ -520,24 +642,17 @@ func _apply_light_bonus(announce := false, respec := false) -> void:
 		player.hp = mini(player.hp, limit) if respec else limit
 		player.hp_changed.emit(player.hp, limit)
 		if announce:
-			_show_banner("泉水湧回體內  ·  生命上限 +1，生命已補滿\n天賦點 +1　按 T 選擇天賦", 2.8)
+			_prompts.show_card(["@life#73ffe0", "=+1"], 2.4)
 
 
 func _refresh_quest() -> void:
-	var task := "靠近菱形祭壇，找回泉螢  %d / 3" % _friends.size()
-	var short_task := "尋找泉螢 %d/3" % _friends.size()
-	if _friends.size() == FIREFLIES.size():
-		task = "帶泉螢到金色星標，在地脈之心前按 W / ↑ 共鳴"
-		short_task = "前往地脈之心"
-	if _reunited and _collected_orbs.size() < _orbs_total:
-		task = "已團聚  ·  尋回金色光點，再回地脈之心共鳴"
-		short_task = "尋回靈光"
-	elif _reunited and _ending_seen == "true":
-		task = "群星重燃  ·  三隻泉螢都回家了"
-		short_task = "群星重燃"
-	map_hint.text = "Tab  ·  " + short_task
-	map_overlay.map_title = task
-	map_overlay.story_note = "靈光 %d / %d　·　每 12 道增加一顆心　·　讀石碑可標出附近的靈光" % [_collected_orbs.size(), _orbs_total]
+	map_overlay.map_title = "群星重燃" if _reunited and _ending_seen == "true" else "幽 光 洞 窟"
+	var row: Array = []
+	for id: String in FIREFLIES:
+		row.append([FIREFLIES[id][1], _friends.has(id)])
+	map_overlay.progress = {"fireflies": row, "orbs": _collected_orbs.size(), "total": _orbs_total}
+	_quest.orbs = _collected_orbs.size()
+	_quest.orbs_total = _orbs_total
 	map_overlay.light_points.clear()
 	_area_counts.clear()
 	for key: String in _orb_positions:
@@ -562,12 +677,12 @@ func _refresh_quest() -> void:
 	var goals: Array[Dictionary] = []
 	for sh in map_overlay.shrines:
 		if not sh.claimed:
-			goals.append({"id": sh.name, "title": "尋找" + String(sh.name), "pos": sh.pos})
-	var heart := {"id": "heart", "title": "地脈之心", "pos": map_overlay.heart_pos + Vector2(0, 0.6)}
+			goals.append({"id": sh.name, "title": "@firefly#" + (sh.color as Color).to_html(false), "pos": sh.pos})
+	var heart := {"id": "heart", "title": HEART, "pos": map_overlay.heart_pos + Vector2(0, 0.6)}
 	if not _reunited:
 		goals.append(heart)
 	for point in map_overlay.light_points:
-		goals.append({"id":"orbs", "title":"尋回靈光", "pos":point})
+		goals.append({"id":"orbs", "title":"@orb#ffdb84", "pos":point})
 	if _reunited and _ending_seen != "true":
 		goals.append(heart)
 	_guide.set_goals(goals)
@@ -578,56 +693,48 @@ func _update_guide() -> void:
 	var center := player._center()
 	var pos := Vector2(center.x, center.y)
 	_guide.update(pos)
-	if _guide.caption != "":
-		map_hint.text = "Tab  ·  %s  %s     I  成長" % [_guide.caption, _guide.direction(pos)]
-	else:
-		map_hint.text = "Tab  地圖     I  成長"
-	map_hint.text += "     T  天賦  %d" % talents.points()
-	_passage_hint.text = ""
+	var goal := _guide.caption.trim_prefix("@").split("#")
+	map_overlay.goal_token = _guide.caption
+	_quest.points = talents.points()
+	_quest.goal = goal[0]
+	_quest.goal_color = Color(goal[1]) if goal.size() > 1 else Color.WHITE
+	_quest.heading = _guide.heading(pos)
+
+
+## Signs that hang at gates and over the slime for as long as they are of use, and the
+## thread of light toward the goal.
+func _offer_signs(delta: float) -> void:
+	var center := player._center()
+	var still := player.velocity.length() < 0.4 and not director.active
+	var way: Array = [] if director.active else Array(_guide.route)
+	_stream.follow(way, _quest.goal_color, still, delta)
+	_locked_left = maxf(0.0, _locked_left - delta)
+	if _locked_left > 0.0:
+		_prompts.offer("locked", center + Vector3(0.0, 2.1, 0.0), _need(_locked))
 	for gate in get_tree().get_nodes_in_group("shortcut_gate"):
-		if gate.closest_point(center).distance_to(center) > 4.5:
+		if gate.closest_point(center).distance_to(center) > 4.5 or gate._broken:
 			continue
-		if gate.kind == "absorb":
-			_passage_hint.text = GIFTS.assimilate if player.has_assimilate else "薄膜需要同化　" + _need("assimilate")
-			return
-		if gate.kind == "impact":
-			_passage_hint.text = "晶牆　彈射撞碎，或硬化後按 J"
-			if not player.has_hard and not player.has_elastic:
-				_passage_hint.text = "晶牆　找回小浪，或" + _need("hard")
-			return
-		if gate.kind == "return":
-			_passage_hint.text = "回流閘　找到%s後會自動開啟" % FIREFLIES[gate.keeper][0]
-			return
-	if _show_edges:
-		_passage_hint.text = "綠線可黏附　藍線為滑面或平台　金線為門　V 隱藏"
-		return
-	match _current_zone_id:
-		"crossroads":
-			_passage_hint.text = "西渡口找小浪　西北乘升台找燈芯　東邊找阿藤" if center.y > 17 else "兩側回流閘通往支流，中央井底是地脈之心"
-		"grotto": _passage_hint.text = "乘渡船往西，從老碼頭下潛找小浪" if not _friends.has("elastic") else "小浪已同行　沿下層水道往東回泉眼"
-		"ruins": _passage_hint.text = "往西到小浪的祭壇" if not _friends.has("elastic") else "沿水道往東回泉眼，途中可下探沉船"
-		"spire": _passage_hint.text = "乘升台向上，半途向西可探訪藏燈室" if not _friends.has("assimilate") else "東井底往左通回泉眼"
-		"star_dome": _passage_hint.text = "鐘台東側藏著燈芯" if not _friends.has("assimilate") else "沿鐘台東井落下，往左回泉眼"
-		"fungal": _passage_hint.text = "踏巨菇往東越過紅棘，阿藤在花傘下" if not _friends.has("ceiling") else "從祭壇右側下井，往西回泉眼"
-		"spore_shaft": _passage_hint.text = "向東攀上阿藤的祭壇" if not _friends.has("ceiling") else "沿河床往西回泉眼，井下藏有靈光"
-		"void_sanctum": _passage_hint.text = "循井下行，到地脈之心按 W / ↑ 共鳴"
-	var count: Vector2i = _area_counts.get(_current_zone_id,Vector2i.ZERO)
-	if count.y > 0:
-		var reward := "已揭開本區地圖" if count.x == count.y else "集滿揭開本區地圖"
-		_passage_hint.text += "\n本區靈光  %d / %d　%s" % [count.x, count.y, reward]
+		var tokens: Array = []
+		match gate.kind:
+			"absorb": tokens = GIFTS.assimilate if player.has_assimilate else _need("assimilate")
+			"return": tokens = _need(gate.keeper)
+			"impact":
+				if player.has_elastic:
+					tokens = GIFTS.elastic
+				else:
+					tokens = GIFTS.hard if player.has_hard else _need("elastic")
+		_prompts.offer(gate.gate_id, Vector3(gate.global_position.x, center.y + 2.3, 0.0), tokens)
+
+
+## A lit spring saves the journey; two of them make a road, opened with the map.
+func _refresh_spring_signs() -> void:
+	for bench in get_tree().get_nodes_in_group("rest_bench"):
+		bench._prompt.tokens = ["up", "=  ", "Tab"] if _springs.size() > 1 and _springs.has(bench.bench_id) else ["up"]
 
 
 func _refresh_form_hud() -> void:
 	if _form_hud:
 		_form_hud.set_state(player.form, player.has_elastic, player.has_hard)
-
-
-func _update_ability_hud() -> void:
-	var names: Array[String] = ["黏性"]
-	for id: String in ABILITIES:
-		if player.has_ability(id):
-			names.append(ABILITY_NAMES[id])
-	map_overlay.abilities_text = " · ".join(names)
 
 
 func _refresh_map_shrines() -> void:
@@ -636,7 +743,7 @@ func _refresh_map_shrines() -> void:
 		list.append({
 			"pos": Vector2(sh.global_position.x, sh.global_position.y + 0.6),
 			"name": FIREFLIES[sh.ability_id][0],
-			"color": FIREFLIES[sh.ability_id][2],
+			"color": FIREFLIES[sh.ability_id][1],
 			"claimed": _friends.has(sh.ability_id),
 		})
 	map_overlay.shrines = list
@@ -660,33 +767,25 @@ func _on_orb_collected(orb_name: String) -> void:
 		player.heal(1)
 	if _collected_orbs.size() % 3 == 0:
 		talents.earned += 1
-		_show_banner("天賦點 +1　按 T 選擇天賦", 2.5)
 	if not player.has_hard and _collected_orbs.size() >= HARD_COST:
 		_sync_growth()
-		_show_banner(GIFTS.hard + "\n天賦點 +1　按 T 選擇天賦", 4.0)
+		_prompts.show_card(["@stone", "=  "] + GIFTS.hard, 4.0)
 	_apply_light_bonus(true)
 	_refresh_quest()
 	if has_node("/root/SFX"):
 		get_node("/root/SFX").play_orb_chime(_collected_orbs.size() - 1)
 	if player and player.visual:
 		player.visual.celebrate(0.55)
-	_update_orb_hud()
 	_save_world_state()
-	var tw := create_tween()
-	tw.tween_property(orb_label, "scale", Vector2(1.22, 1.22), 0.08)
-	tw.tween_property(orb_label, "scale", Vector2.ONE, 0.18)
-
-
-func _update_orb_hud() -> void:
-	if orb_label:
-		orb_label.text = "✦  %d / %d" % [_collected_orbs.size(), _orbs_total]
 
 
 func _on_bench_rested(bench: RestBench) -> void:
 	_springs[bench.bench_id] = true
 	_save_world_state()
-	var tip := "再點亮一座靈泉，就能在兩地間往返" if _springs.size() == 1 else "在泉邊按 Tab，選擇已點亮的靈泉傳送"
-	_show_banner("已於「%s」儲存進度\n%s" % [bench.bench_name, tip], 2.8)
+	_refresh_spring_signs()
+	if _springs.size() > 1:
+		_quest.nudge_map()
+	_show_region_title(bench.bench_name)
 
 
 func _travel() -> void:
@@ -704,41 +803,36 @@ func _travel() -> void:
 	_save_world_state()
 	fade.modulate.a = 1.0
 	create_tween().tween_property(fade, "modulate:a", 0.0, 0.65)
-	_show_banner("泉脈之旅  ·  " + String(dest.name), 1.8)
+	_show_region_title(dest.name)
 	_play_call()
 
 
-func _on_relic_unlocked(id: String, _title: String, _subtitle: String) -> void:
+func _on_relic_unlocked(id: String) -> void:
 	_spawn_friend(id)
 	_sync_growth()
 	for gate in get_tree().get_nodes_in_group("shortcut_gate"):
 		if gate.keeper == id:
 			_broken_gates[gate.gate_id] = true
 			_guide.opened(gate.gate_id)
-			gate.set_broken_silent()
 	_play_call()
 	_refresh_map_shrines()
 	_refresh_quest()
 	_save_world_state()
-	var next := FIREFLIES[id][1] as String
-	_show_banner("%s  ·  %s\n%s" % [FIREFLIES[id][0], next, GIFTS[id] + "　·　觸手 +1.5 米\n" + RETURN_NOTES[id]], 5.0)
+	for shrine in get_tree().get_nodes_in_group("relic_shrine"):
+		if shrine.ability_id == id:
+			_play_rescue(id, shrine)
 
 
 func _on_gate_broken(gate_id: String) -> void:
 	_broken_gates[gate_id] = true
 	_guide.opened(gate_id)
 	_save_world_state()
-	_show_banner("通道已打開", 1.8)
-
-
-const RETURN_NOTES := {
-	"elastic":"西閘已開　沿下層水道向右回泉眼",
-	"ceiling":"東閘已開　從右側下井，沿河床向左回泉眼",
-	"assimilate":"北閘已開　從右側落井，到井底向左回泉眼",
-}
+	_quest.nudge_map()
 
 
 func _on_lore_inspected(tablet_id: String) -> void:
+	if not _read_lore.has(tablet_id):
+		_quest.nudge_map()
 	_read_lore[tablet_id] = true
 	_refresh_map_tablets()
 	_refresh_quest()
@@ -758,25 +852,13 @@ func _on_heart_resonated() -> void:
 		_guide.selected = ""
 	_refresh_quest()
 	_save_world_state()
+	var heart: Node3D = get_tree().get_nodes_in_group("leyline_heart")[0]
 	if _reunited and is_true:
-		_show_page("群 星 重 燃", [
-			"小浪先跳進水裡，阿藤和燈芯跟著跳了下去。",
-			"三十六盞燈沿著水道，一盞接一盞亮回故鄉。",
-			"你以為自己會融進泉裡，從此沒人認得你。",
-			"水面剛泛起一圈漣漪，三個聲音就喊出了你的名字。",
-		], "泉螢全員到齊  ·  靈光盡數歸還  ·  你們回家了")
+		_play_resonance(heart, "群 星 重 燃", "stars")
 	elif _reunited:
-		_show_page("一 起 回 家", [
-			"三隻泉螢落在你身旁。你們等了好久，石頭還是冷的。",
-			"小浪輕輕敲了三下。岩壁深處，也傳回了三下。",
-			"第一股泉水湧了出來。今晚，誰也不用獨自守夜。",
-		], "地圖已顯示剩餘的 %d 道靈光。帶回全部靈光，再次共鳴。" % (_orbs_total - _collected_orbs.size()))
+		_play_resonance(heart, "一 起 回 家", "home")
 	else:
-		_show_page("燈 火 仍 在 等" if is_true else "微 光 長 存", [
-			"你貼上冰冷的岩石，把自己的心跳借給了它。",
-			"水開始流了。你照著從前的暗號，在水面敲了三下。",
-			"遠處還有 %d 個微弱的聲音，隔著岩層回應你。" % (3 - _friends.size()),
-		], "泉水已醒。找齊三隻泉螢，再回來敲一次。")
+		_play_resonance(heart, "燈 火 仍 在 等" if is_true else "微 光 長 存", "glimmer")
 
 
 func _on_player_fell() -> void:
@@ -784,12 +866,7 @@ func _on_player_fell() -> void:
 	for water in get_tree().get_nodes_in_group("water_pool"):
 		if water.has_method("contains_x") and water.contains_x(player.global_position.x) 				and absf(water.global_position.y - player.global_position.y) < 6.0:
 			water.splash(player.global_position.x)
-	var tw := create_tween()
-	tw.tween_interval(0.78)
-	tw.tween_property(fade, "modulate:a", 1.0, 0.32)
-	tw.tween_callback(player.respawn)
-	tw.tween_interval(0.15)
-	tw.tween_property(fade, "modulate:a", 0.0, 0.4)
+	Passage.carry_home($UI, player, _current_zone_id, player.respawn)
 
 
 ## Thorns or a pit: a quick fade back to the last safe ground.

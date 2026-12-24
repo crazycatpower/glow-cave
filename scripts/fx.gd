@@ -6,6 +6,9 @@ extends RefCounted
 static var _sphere_mesh: SphereMesh
 static var _fade_ramp: Gradient
 static var _mats := {}
+static var _quad: QuadMesh
+static var _shrink: Curve
+static var _swell: Curve
 
 
 static func droplet_mesh() -> SphereMesh:
@@ -49,8 +52,24 @@ static func burst_3d(parent: Node, pos: Vector3, color: Color, amount := 10,
 	p.color = color
 	p.color_ramp = _get_fade_ramp()
 
-	var mat := _burst_material(additive)
-	p.material_override = mat
+	# Three kinds: sparks of light, drops of goo, and light grey dust that hangs in the air.
+	var dust := not additive and gravity > -12.0
+	p.material_override = _burst_material(additive, dust)
+	if additive or dust:
+		if _quad == null:
+			_quad = QuadMesh.new()
+			_quad.size = Vector2.ONE * 0.30
+			_shrink = Curve.new()
+			for at: Vector2 in [Vector2(0.0, 1.0), Vector2(0.35, 0.85), Vector2(1.0, 0.12)]:
+				_shrink.add_point(at)
+			_swell = Curve.new()
+			_swell.max_value = 4.0
+			for at: Vector2 in [Vector2(0.0, 1.0), Vector2(1.0, 3.6)]:
+				_swell.add_point(at)
+		p.mesh = _quad
+		p.scale_amount_curve = _swell if dust else _shrink
+		p.damping_min = speed.x * 0.6
+		p.damping_max = speed.y * 0.6
 
 	parent.add_child(p)
 	p.global_position = pos
@@ -60,16 +79,22 @@ static func burst_3d(parent: Node, pos: Vector3, color: Color, amount := 10,
 
 ## Shared particle materials (colour comes from the particles' vertex colour), so
 ## bursts don't each create a new material.
-static func _burst_material(additive: bool) -> StandardMaterial3D:
-	if not _mats.has(additive):
-		var mat := StandardMaterial3D.new()
-		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		mat.vertex_color_use_as_albedo = true
-		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		if additive:
-			mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		_mats[additive] = mat
-	return _mats[additive]
+static func _burst_material(additive: bool, dust := false) -> Material:
+	var key := "spark" if additive else ("dust" if dust else "goo")
+	if not _mats.has(key):
+		if additive or dust:
+			var soft := ShaderMaterial.new()
+			soft.shader = preload("res://shaders/soft_mote.gdshader") if additive else preload("res://shaders/soft_puff.gdshader")
+			if additive:
+				soft.set_shader_parameter("lean", 0.15)
+			_mats[key] = soft
+		else:
+			var mat := StandardMaterial3D.new()
+			mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			mat.vertex_color_use_as_albedo = true
+			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			_mats[key] = mat
+	return _mats[key]
 
 
 # ---------------------------------------------------------------- shared props
@@ -129,6 +154,26 @@ static func crystal_prism(rad: float, hgt: float, sides := 6, tip := 0.26) -> Ar
 		var s0 := Vector3(b0.x * 0.94, shoulder, b0.z * 0.94)
 		var s1 := Vector3(b1.x * 0.94, shoulder, b1.z * 0.94)
 		for v in [b0, s0, s1, b0, s1, b1, s0, top, s1]:
+			st.add_vertex(v)
+	st.generate_normals()
+	return st.commit()
+
+
+## A loose piece of crystal, whole on every side: two points round a crooked belt.
+static func splinter(rad: float, hgt: float, sides := 5, belt := 0.36) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_smooth_group(-1)
+	var foot := Vector3(rad * 0.3, -hgt * belt, 0.0)
+	var head := Vector3(-rad * 0.2, hgt * (1.0 - belt), 0.0)
+	var ring: Array[Vector3] = []
+	for i in sides:
+		var a := TAU * float(i) / float(sides)
+		ring.append(Vector3(cos(a), sin(float(i) * 2.4) * 0.35, sin(a)) * rad)
+	for i in sides:
+		var s0 := ring[i]
+		var s1 := ring[(i + 1) % sides]
+		for v in [foot, s0, s1, s0, head, s1]:
 			st.add_vertex(v)
 	st.generate_normals()
 	return st.commit()

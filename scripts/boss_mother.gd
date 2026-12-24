@@ -40,13 +40,23 @@ var _vel := Vector3.ZERO
 var _cycle := 0
 var _shots_left := 0
 var _body: Node3D
-var _core_mat: StandardMaterial3D
 var _eye_mat: StandardMaterial3D
 var _tendrils: Array[Node3D] = []
 var _orbs: Array[Dictionary] = []     # {node, vel}
 var _waves: Array[Dictionary] = []    # {node, x, dir}
 var _minions: Array[ShadeEnemy] = []
-var _orb_mat: StandardMaterial3D
+var _orb_mat: ShaderMaterial
+var _wave_mat: ShaderMaterial
+var _heart: ShaderMaterial
+var _flare: MeshInstance3D
+var _eyes: Array[MeshInstance3D] = []
+var _claws: Array[Node3D] = []
+var _veil: MeshInstance3D
+var _veil_mat: ShaderMaterial
+var _spread := 0.0
+var _lift := 0.0
+var _torn := 0.0
+var _awake := false  # shown to the slime, before the fight begins
 
 
 func _ready() -> void:
@@ -65,7 +75,8 @@ func set_arena(x0: float, x1: float, top: float) -> void:
 
 
 func _hover_y() -> float:
-	return minf(floor_y + 7.0, ceil_y - R - 1.0)
+	# Midway up, clear of a slime on the floor and of one on the ceiling.
+	return minf(floor_y + 7.0, (floor_y + ceil_y) * 0.5 - R + 0.4)
 
 
 func start_fight() -> void:
@@ -78,7 +89,14 @@ func start_fight() -> void:
 	_sfx("crumble_warn", 0.0, 0.4)
 
 
+## Her entrance: the veil opens while the view is still on her.
+func unveil() -> void:
+	_awake = true
+	_sfx("sling_stretch", -2.0, 0.35)
+
+
 func reset() -> void:
+	_awake = false
 	_state = DORMANT
 	hp = MAX_HP
 	_cycle = 0
@@ -218,6 +236,7 @@ func _damage() -> void:
 	_hit_cd = 0.8
 	hp -= 1
 	hp_changed.emit(hp, MAX_HP)
+	_torn = 1.0
 	FX.burst_3d(get_parent(), global_position + Vector3(0.0, R, 0.0), crystal_color, 30, Vector2(2.0, 8.0),
 		Vector3.UP, 150.0, -6.0, Vector2(0.4, 0.9), 0.9, true)
 	_sfx("hit", 3.0, 0.6)
@@ -232,6 +251,15 @@ func _damage() -> void:
 		return
 	_state = RISE
 	_timer = 1.0
+
+
+func eyes() -> Array[MeshInstance3D]:
+	return _eyes
+
+
+## How far it stands over the ground, for whoever frames it.
+func tall() -> float:
+	return 5.0
 
 
 func _die() -> void:
@@ -279,9 +307,10 @@ func _shoot() -> void:
 	var dir := (to - from).normalized()
 	dir = dir.rotated(Vector3.BACK, randf_range(-0.15, 0.15))
 	var m := MeshInstance3D.new()
-	m.mesh = ShadeEnemy._sphere(0.3)
+	m.mesh = _orb_mesh()
 	m.material_override = _orb_mat
 	get_parent().add_child(m)
+	Sculpt.halo(m, Vector3(0.0, 0.0, -0.1), 1.5, Color(0.75, 0.22, 1.2, 0.5))
 	m.global_position = from + dir * (R + 0.2)
 	_orbs.append({"node": m, "vel": dir * (5.0 + _phase() * 0.6), "life": 6.0})
 	_sfx("sling_release", -4.0, 0.5)
@@ -324,13 +353,10 @@ func _pop_orb(i: int) -> void:
 
 func _spawn_wave(dir: float) -> void:
 	var m := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.05
-	cm.bottom_radius = 0.45
-	cm.height = 0.9
-	m.mesh = cm
-	m.material_override = _orb_mat
+	m.mesh = _wave_mesh(dir)
+	m.material_override = _wave_mat
 	get_parent().add_child(m)
+	Sculpt.halo(m, Vector3(0.0, -0.25, 0.2), 2.4, Color(0.7, 0.2, 1.15, 0.45))
 	m.global_position = Vector3(global_position.x + dir * R, floor_y + 0.45, 0.0)
 	_waves.append({"node": m, "dir": dir})
 
@@ -384,81 +410,203 @@ func _ray(from: Vector3, to: Vector3) -> Dictionary:
 
 # ------------------------------------------------------------------ looks
 
+## Her veil: folded while she sleeps, wide open while she hunts, thrown up before she falls,
+## let go when she is spent.
+func _wear_veil() -> void:
+	var open := 0.86 + 0.08 * sin(_t * 1.1)
+	var up := 0.0
+	var pace := 0.035
+	match _state:
+		DORMANT:
+			open = 1.0 if _awake else 0.0
+			up = 0.75 if _awake else 0.0
+			pace = 0.045
+		RISE: open = 0.7
+		VOLLEY, SUMMON: open = 1.0
+		TELL:
+			open = 1.0
+			up = 1.0
+			pace = 0.07
+		PLUNGE:
+			open = 0.30
+			up = 1.6
+			pace = 0.25
+		SPENT:
+			open = 0.05
+			up = -1.1
+			pace = 0.10
+		DEAD: open = 1.0
+	_spread = lerpf(_spread, open, pace)
+	_lift = lerpf(_lift, up, pace)
+	_torn = lerpf(_torn, 1.5 if _state == DEAD else 0.0, 0.016 if _state == DEAD else 0.03)
+	_veil_mat.set_shader_parameter("spread", _spread)
+	_veil_mat.set_shader_parameter("lift", _lift)
+	_veil_mat.set_shader_parameter("hurt", _torn)
+	_veil_mat.set_shader_parameter("show", clampf(_spread * 4.0, 0.0, 1.0) * clampf(_body.scale.x, 0.0, 1.0) * float(_body.visible))
+
+
 func _pose() -> void:
+	_wear_veil()
 	var spent := _state == SPENT
-	_body.scale = _body.scale.lerp(Vector3(1.25, 0.6, 1.1) if spent else Vector3.ONE, 0.15) if _state != DEAD else _body.scale
-	_core_mat.emission_energy_multiplier = (2.4 + sin(_t * 8.0) * 0.6) if spent else 0.8 + sin(_t * 2.0) * 0.2
+	_body.scale = _body.scale.lerp(Vector3(1.22, 0.66, 1.1) if spent else Vector3.ONE, 0.15) if _state != DEAD else _body.scale
+	_heart.set_shader_parameter("heat", (1.35 + sin(_t * 8.0) * 0.3) if spent else 0.5 + sin(_t * 2.0) * 0.12)
+	_flare.visible = spent
+	_flare.scale = Vector3.ONE * (1.0 + sin(_t * 8.0) * 0.08)
 	var eye := 1.0
+	var lid := 1.0
 	if _state == TELL:
 		eye = 3.2 + sin(_t * 40.0) * 0.8
+		lid = 1.35
 	elif spent or _state == DORMANT:
 		eye = 0.2
+		lid = 0.22
+	elif fmod(_t, 4.3) < 0.14:
+		lid = 0.1  # a slow blink
 	_eye_mat.emission_energy_multiplier = eye
+	for e in _eyes:
+		e.scale.y = lerpf(e.scale.y, float(e.get_meta("open")) * lid, 0.25)
+	# Bone claws shut over the heart; spent, they fall open.
+	var grip := 0.95 if spent else (-0.10 if _state == TELL else sin(_t * 1.6) * 0.05)
+	for c in _claws:
+		c.rotation.y = lerpf(c.rotation.y, float(c.get_meta("side")) * grip, 0.14)
 	for i in _tendrils.size():
 		var tnd := _tendrils[i]
-		tnd.rotation.z = float(tnd.get_meta("base")) + sin(_t * 2.2 + i * 1.1) * (0.12 if spent else 0.35)
+		tnd.rotation.z = float(tnd.get_meta("base")) + sin(_t * 1.5 + i * 1.1) * (0.08 if spent else 0.2)
+
+
+static func _orb_mesh() -> SphereMesh:
+	var s := SphereMesh.new()
+	s.radius = 0.3
+	s.height = 0.6
+	s.radial_segments = 28
+	s.rings = 14
+	return s
+
+
+## A breaking crest of shadow: hooked blades leaning the way it runs.
+static func _wave_mesh(dir: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	for i in 6:
+		var u := i / 5.0
+		var tall := [0.45, 0.78, 1.05, 0.9, 0.62, 0.4][i] as float
+		var x := dir * lerpf(-0.55, 0.38, u)
+		var z := [0.3, -0.25, 0.1, 0.32, -0.2, 0.15][i] as float
+		var blade := Sculpt.tube([Vector3(x - dir * 0.12, -0.5, z), Vector3(x, -0.45 + tall * 0.5, z),
+			Vector3(x + dir * 0.14, -0.45 + tall * 0.88, z), Vector3(x + dir * (0.24 + tall * 0.18), -0.45 + tall * 0.86, z)],
+			[0.17, 0.13, 0.07, 0.008], i + 2, 8, 0.07)
+		st.append_from(blade, 0, Transform3D())
+	return st.commit()
 
 
 func _build() -> void:
 	_body = Node3D.new()
 	add_child(_body)
-	var dark := StandardMaterial3D.new()
-	dark.albedo_color = Color(0.03, 0.02, 0.06)
-	dark.roughness = 0.6
-	dark.emission_enabled = true
-	dark.emission = DARK
-	dark.emission_energy_multiplier = 0.45
-	dark.rim_enabled = true
-	dark.rim = 1.0
-	dark.rim_tint = 0.3
+	var violet := Vector3(0.85, 0.3, 1.35)
+	var veil := Sculpt.hide({"threat": 0.45, "dark": Color("0b0718"), "light": Color("38246a"), "sheen": Color("9a78e6"),
+		"glow_color": violet, "glow": 0.55, "veins": 0.5, "gloss": 0.35, "detail": 1.1, "hem": 1.0})
+	var flesh := Sculpt.hide({"threat": 0.45, "dark": Color("0b0718"), "light": Color("33225c"), "sheen": Color("9a78e6"),
+		"glow_color": violet, "glow": 0.5, "gloss": 0.5, "detail": 2.0, "sway": 0.75})
+	var bone := Sculpt.hide({"dark": Color("2b2547"), "light": Color("7d74a6"), "sheen": Color("d9ccff"),
+		"glow_color": violet, "glow": 0.8, "gloss": 0.7, "detail": 2.4})
 	_eye_mat = StandardMaterial3D.new()
 	_eye_mat.albedo_color = Color(0.5, 0.1, 0.2)
 	_eye_mat.emission_enabled = true
 	_eye_mat.emission = EYE
-	_core_mat = StandardMaterial3D.new()
-	_core_mat.albedo_color = Color(0.4, 0.2, 0.5)
-	_core_mat.emission_enabled = true
-	_core_mat.emission = crystal_color
-	_orb_mat = StandardMaterial3D.new()
-	_orb_mat.albedo_color = Color(0.05, 0.02, 0.08)
-	_orb_mat.emission_enabled = true
-	_orb_mat.emission = Color(0.7, 0.2, 1.1)
-	_orb_mat.emission_energy_multiplier = 1.2
-	_orb_mat.rim_enabled = true
-	_orb_mat.rim = 1.0
-	var mass := MeshInstance3D.new()
-	mass.mesh = ShadeEnemy._sphere(R)
-	mass.material_override = dark
-	mass.position = Vector3(0.0, R, 0.0)
-	_body.add_child(mass)
-	var core := MeshInstance3D.new()
-	core.mesh = ShadeEnemy._sphere(0.45)
-	core.material_override = _core_mat
-	core.position = Vector3(0.0, R, R * 0.75)
-	_body.add_child(core)
+	_heart = Sculpt.ember(crystal_color, 0.7)
+	_orb_mat = ShaderMaterial.new()
+	_orb_mat.shader = preload("res://shaders/shadow_orb.gdshader")
+	_wave_mat = Sculpt.hide({"dark": Color("12082a"), "light": Color("4a2a86"), "sheen": Color("c79aff"),
+		"glow_color": violet, "glow": 0.7, "veins": 0.8, "gloss": 0.6, "detail": 2.2})
+
+	_veil_mat = ShaderMaterial.new()
+	_veil_mat.shader = preload("res://shaders/shadow_veil.gdshader")
+	var silk := QuadMesh.new()
+	silk.size = Vector2(17.0, 11.0)
+	_veil = Sculpt.part(self, silk, _veil_mat, Vector3(0.0, 1.9, -1.7))
+	_veil.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	Sculpt.halo(_body, Vector3(0.0, R, -1.2), 7.0, Color(0.32, 0.12, 0.62, 0.42))
+	# A hooded shroud, folded from the crown down and torn to rags at the hem.
+	var shape: Array[Vector2] = [Vector2(0.02, 2.86), Vector2(0.46, 2.74), Vector2(0.84, 2.36), Vector2(1.02, 1.94),
+		Vector2(1.16, 1.42), Vector2(1.30, 0.86), Vector2(1.36, 0.34), Vector2(1.18, -0.12), Vector2(0.98, -0.62)]
+	for layer in 2:
+		var shrink := 1.0 - layer * 0.17
+		Sculpt.part(_body, Sculpt.sheet(56, 72, func(u: float, v: float) -> Vector3:
+			var k := u * (shape.size() - 1)
+			var i := mini(int(k), shape.size() - 2)
+			var p := shape[i].cubic_interpolate(shape[i + 1], shape[maxi(i - 1, 0)], shape[mini(i + 2, shape.size() - 1)], k - i)
+			var a := -v * TAU  # so its outside faces out
+			var fold := (0.085 * sin(a * 9.0 + u * 2.6 + layer) + 0.05 * sin(a * 5.0 - u * 3.4)) * smoothstep(0.10, 0.75, u)
+			var r := p.x * (1.0 + fold) * shrink
+			# The chest is hollow: the heart sits in it.
+			var chest := Vector2(cos(a) * p.x, p.y - 1.22).length()
+			var dent := smoothstep(0.62, 0.25, chest) * 0.5 if sin(a) > 0.0 else 0.0
+			return Vector3(cos(a) * r, p.y - layer * 0.12, sin(a) * r * 0.94 - dent),
+			func(u: float, v: float) -> Color:
+				var fold := sin(-v * TAU * 9.0 + u * 2.6 + layer)
+				return Color(0.0, smoothstep(0.7, 1.0, fold) * 0.4 * smoothstep(0.15, 0.6, u), smoothstep(0.62, 1.0, u)), true), veil)
+
+	# The heart, clasped by four pairs of bone claws.
+	Sculpt.part(_body, Sculpt.stone(Vector3(0.86, 0.96, 0.78), 9, 0.95, 0.12), _heart, Vector3(0.0, 1.22, R * 0.62))
+	_flare = Sculpt.halo(_body, Vector3(0.0, 1.22, R + 0.25), 3.6, Color(0.7, 0.26, 1.1, 0.26))
+	_flare.hide()
+	for i in 4:
+		for side: float in [-1.0, 1.0]:
+			var claw := Node3D.new()
+			var y := 1.70 - i * 0.31
+			var wide := [0.62, 0.74, 0.72, 0.58][i] as float
+			claw.position = Vector3(side * wide, y, R * 0.60)
+			claw.set_meta("side", side)
+			_body.add_child(claw)
+			Sculpt.part(claw, Sculpt.tube([Vector3(side * 0.12, 0.06, -0.12), Vector3(side * 0.02, 0.05, 0.24), Vector3(-side * wide * 0.5, 0.0, 0.42),
+				Vector3(-side * (wide - 0.07), -0.10, 0.36)], [0.09, 0.075, 0.05, 0.010], i * 2 + 1, 8, 0.05), bone)
+			_claws.append(claw)
+
+	# A bone mask with three slit eyes.
+	Sculpt.part(_body, Sculpt.sheet(18, 22, func(u: float, v: float) -> Vector3:
+		var a := v * 2.0 - 1.0
+		var half := 0.60 * pow(sin(PI * (0.10 + 0.74 * u)), 0.8)
+		var y := 2.72 - 0.86 * u - 0.07 * a * a
+		var brow := 0.07 * exp(-pow((u - 0.34) * 9.0, 2.0)) * (0.4 + absf(a))
+		return Vector3(half * a, y, 0.74 + 0.22 * sin(PI * u * 0.9) - 0.46 * a * a * half + brow),
+		func(u: float, v: float) -> Color:
+			return Color(0.0, smoothstep(0.8, 1.0, absf(v * 2.0 - 1.0)), 0.0)), bone)
 	for i in 3:
-		var e := MeshInstance3D.new()
-		e.mesh = ShadeEnemy._sphere(0.13 if i == 1 else 0.09)
-		e.material_override = _eye_mat
-		e.position = Vector3((i - 1) * 0.42, R + 0.55 + (0.12 if i == 1 else 0.0), R * 0.8)
-		_body.add_child(e)
-	# Hanging tendrils.
-	for i in 7:
-		var a := lerpf(-1.1, 1.1, float(i) / 6.0)
+		var a := i - 1
+		var at := Vector3(a * 0.30, 2.30 + (0.13 if a == 0 else 0.0), 0.965 - absf(a) * 0.055)
+		var tilt := Vector3(0, a * 0.35, a * 0.42)
+		var socket := Sculpt.part(_body, ShadeEnemy._sphere(0.17), Sculpt.hide({"dark": Color("050309"), "light": Color("0a0614"),
+			"sheen": Color("3a2a5c"), "gloss": 0.0}), at, tilt)
+		socket.scale = Vector3(0.72, 1.12, 0.3) if a == 0 else Vector3(1.12, 0.66, 0.3)
+		var eye := Sculpt.part(_body, ShadeEnemy._sphere(0.105), _eye_mat, at + Vector3(a * 0.01, 0, 0.045), tilt)
+		eye.scale = Vector3(0.58, 1.2, 0.4) if a == 0 else Vector3(1.25, 0.55, 0.4)
+		eye.set_meta("open", eye.scale.y)
+		_eyes.append(eye)
+
+	# A crown of thorny antlers.
+	for i in 3:
+		for side: float in [-1.0, 1.0]:
+			var out := side * (0.26 + i * 0.24)
+			var tall := [0.98, 0.74, 0.46][i] as float
+			var root := Vector3(out, 2.70 - i * 0.17, 0.1 - i * 0.1)
+			var tip := root + Vector3(side * (0.12 + i * 0.30), tall, -0.1)
+			var knee := root + Vector3(side * (0.24 + i * 0.26), tall * 0.42, -0.02)
+			Sculpt.part(_body, Sculpt.tube([root - Vector3(side * 0.05, 0.14, 0), knee, tip], [0.10, 0.07, 0.008], i + 5, 8, 0.07), bone)
+			if i < 2:
+				Sculpt.part(_body, Sculpt.tube([knee, knee + Vector3(side * 0.24, 0.12, 0.05), knee + Vector3(side * 0.32, 0.36, 0.08)],
+					[0.05, 0.035, 0.006], i + 8, 7, 0.06), bone)
+
+	# Whipping tentacles under the hem.
+	for i in 9:
+		var a := lerpf(-1.15, 1.15, i / 8.0)
 		var pivot := Node3D.new()
-		pivot.position = Vector3(sin(a) * R * 0.85, R - cos(a) * R * 0.7, 0.0)
-		pivot.rotation.z = a * 0.5
-		pivot.set_meta("base", a * 0.5)
+		pivot.position = Vector3(sin(a) * R * 0.72, 0.42, 0.35 if i % 2 == 0 else -0.35)
+		pivot.rotation.z = a * 0.55
+		pivot.set_meta("base", a * 0.55)
 		_body.add_child(pivot)
-		var tm := CylinderMesh.new()
-		tm.top_radius = 0.16
-		tm.bottom_radius = 0.02
-		tm.height = 1.6 + float(i % 3) * 0.4
-		var mi := MeshInstance3D.new()
-		mi.mesh = tm
-		mi.material_override = dark
-		mi.position = Vector3(0.0, -tm.height * 0.5, 0.0)
-		pivot.add_child(mi)
+		var len := 1.55 + (i * 5 % 4) * 0.22
+		var bend := (0.3 if i % 2 == 0 else -0.3) + a * 0.12
+		Sculpt.part(pivot, Sculpt.tube([Vector3.ZERO, Vector3(bend * 0.5, -len * 0.33, 0), Vector3(-bend * 0.35, -len * 0.68, 0),
+			Vector3(bend * 0.8, -len, 0)], [0.19, 0.14, 0.075, 0.010], i + 1, 9, 0.07), flesh)
 		_tendrils.append(pivot)
 
 

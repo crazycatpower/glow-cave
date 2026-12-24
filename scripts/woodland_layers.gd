@@ -9,10 +9,13 @@ var _front: Array[ShaderMaterial] = []
 var _veils: Array[ShaderMaterial] = []
 var _player: Node3D
 var _canopy: MultiMeshInstance3D
+var _cave: CaveLevel
+var _sink := 0.0
 
 
 func plant(cave: CaveLevel, seed_value: int) -> void:
 	_rng.seed = seed_value
+	_cave = cave
 	_player = cave.get_node_or_null(cave.player_path)
 	# Keep both root planes inside the rock volume. Share ceiling space across layers.
 	var occupied := {}
@@ -125,14 +128,28 @@ func _batch(transforms: Array[Transform3D], data: Array[Color], depth: float) ->
 	add_child(layer)
 
 
-func _process(_delta: float) -> void:
+## How much of the lower edge of the view is open cave, 0 to 1: there the slime lands on
+## things, so the plants close to the eye must not stand in front of them.
+func _open_below(at: Vector3) -> float:
+	var c := floori((at.x - CaveLevel.X0) / CaveLevel.CELL)
+	var r := floori((CaveLevel.Y_TOP - at.y) / CaveLevel.CELL)
+	var air := 0
+	for dx in range(-5, 6):
+		for dy in range(2, 5):
+			air += int(not _cave.solid(c + dx, r + dy))
+	return smoothstep(0.12, 0.55, air / 33.0)
+
+
+func _process(delta: float) -> void:
 	var camera := get_viewport().get_camera_3d()
 	if not camera or not _player or not _canopy:
 		return
 	var focus := camera.unproject_position(_player.global_position + Vector3.UP * 0.54) / get_viewport().get_visible_rect().size
 	_canopy.position.y = camera.global_position.y + sin(camera.global_position.y * 0.31) * 0.68
+	_sink = lerpf(_sink, _open_below(camera.global_position), 1.0 - exp(-2.2 * delta))
 	for mat in _front:
 		mat.set_shader_parameter("focus", focus)
+		mat.set_shader_parameter("sink", _sink)
 
 
 func light_color(tint: Color) -> void:

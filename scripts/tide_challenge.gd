@@ -1,9 +1,12 @@
 extends "res://scripts/village.gd"
+const BRASS := Color("ba8750")
+const IRON := Color("122735")
 var keeper: BossHusk
 var unlocked := false
 var entered := false
 var seal := Node3D.new()
 var filming := false
+var started := 0.0
 
 func _ready() -> void:
 	preview=true
@@ -25,6 +28,12 @@ func _finish() -> void:
 	keeper.set_arena(-20,8,52)
 	keeper.defeated.connect(_release_seal)
 	keeper.start_fight()
+	var hearts := HeartsHud.new()
+	hearts.position=Vector2(30,30)
+	$UI.add_child(hearts)
+	hearts.set_hp(player.hp,player.max_hp)
+	player.hp_changed.connect(hearts.set_hp)
+	started=time
 	_caption("溟 燈 之 母")
 	$"/root/SFX".play("well_bell",-1,0.67)
 	seal.position=Vector3(5,44,-1.8)
@@ -42,6 +51,19 @@ func _finish() -> void:
 	for i in 12:
 		var angle:=i*TAU/12
 		_box(seal,Vector3(cos(angle),2+sin(angle),.38),Vector3(.19,.045,.08),BRASS,angle)
+
+func _box(parent: Node3D, p: Vector3, size: Vector3, color: Color, angle := 0.0) -> void:
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	_part(parent,mesh,p,color).rotation.z = angle
+
+func _round(parent: Node3D, p: Vector3, a: float, b: float, height: float, color: Color) -> void:
+	var mesh := CylinderMesh.new()
+	mesh.bottom_radius = a
+	mesh.top_radius = b
+	mesh.height = height
+	mesh.radial_segments = 16
+	_part(parent,mesh,p,color)
 
 func _release_seal() -> void:
 	unlocked=true
@@ -69,11 +91,20 @@ func _enter_seal() -> void:
 
 func _process(delta: float) -> void:
 	super._process(delta)
-	if keeper:
-		hint.text="生命 %d　守門者 %d　　按 2 切換彈性　按住空白鍵蓄力，鬆開跳過衝撞" % [player.hp,keeper.hp]
-		if keeper.can_absorb():
-			hint.text="按 J 吸收核心"
-		elif keeper._state==keeper.STUN:
-			hint.text="守門者暈眩了，靠近金色核心"
-		if unlocked: hint.text="靠近金環按 Shift 開門"
-		if entered: hint.text=""
+	if not keeper or entered:
+		return
+	time += delta
+	var head := keeper.global_position+Vector3(0,4.6,0) if is_instance_valid(keeper) else Vector3.ZERO
+	if unlocked:
+		_prompts.offer("seal",Vector3(5,48.6,0),["Shift",">","@ring#ffcd70"])
+		return
+	var life: Array = []
+	for i in keeper.hp:
+		life.append("@life#ff9b6b")
+	_prompts.offer("life",head,life)
+	if keeper.can_absorb():
+		_prompts.offer("core",head+Vector3(0,1.7,0),["J"])
+	elif keeper._state==keeper.STUN:
+		_prompts.offer("core",head+Vector3(0,1.7,0),["@absorb#ffcd70"])
+	if time-started<9.0:
+		_prompts.offer("dodge",player._center()+Vector3(0,2.4,0),["2",">","*Space"])

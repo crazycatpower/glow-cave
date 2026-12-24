@@ -32,7 +32,9 @@ func run() -> void:
 	var world := await start_world()
 	assert(paused and world._page != null)
 	press(world, KEY_ENTER)
-	assert(not paused and world._intro_seen)
+	assert(not paused and world._intro_seen and world.director.active)
+	press(world, KEY_ENTER)
+	assert(not world.director.active)
 	for id in world.ABILITIES:
 		assert(not world.player.has_ability(id))
 	world.player.set_form(Player.Form.HARD)
@@ -72,11 +74,13 @@ func run() -> void:
 	assert(world._orbs_total == 36 and world._friends.is_empty())
 	var heart := get_first_node_in_group("leyline_heart")
 	heart._trigger_resonance()
+	assert(world.director.active and world._page == null)
+	press(world, KEY_ENTER)
 	assert(world._page.heading == "微 光 長 存")
 	press(world, KEY_ENTER)
 	var notes := {}
 	for tablet in get_nodes_in_group("lore_tablet"):
-		notes[tablet.lore_text] = true
+		notes[str(tablet.pictures)] = true
 		tablet.inspected.emit(tablet.tablet_id)
 	assert(notes.size() == 13)
 	assert(world.map_overlay.light_points.size() > 0)
@@ -84,6 +88,9 @@ func run() -> void:
 		world.player.global_position = shrine.global_position
 		shrine._process(0.016)
 		assert(shrine._claimed)
+		assert(world.director.active)
+		press(world, KEY_ENTER)
+		assert(not world.director.active and world.player.is_physics_processing())
 		assert(world.player.tentacle_range == 6.0 + world._friends.size() * 1.5)
 		for id in world.FIREFLIES:
 			assert(world.player.has_ability(id) == world._friends.has(id))
@@ -93,6 +100,7 @@ func run() -> void:
 	heart._trigger_resonance()
 	assert(world._reunited and world.map_overlay.light_points.size() == 36)
 	assert(world._guide.selected == "orbs" and not world._guide.route.is_empty())
+	press(world, KEY_ENTER)
 	assert(world._page.heading == "一 起 回 家")
 	press(world, KEY_ENTER)
 	var count := 0
@@ -109,6 +117,7 @@ func run() -> void:
 	assert(world._mapped_zones.size() == world._area_counts.size())
 	assert(world._guide.selected == "heart")
 	heart._trigger_resonance()
+	press(world, KEY_ENTER)
 	assert(world._page.heading == "群 星 重 燃" and world._page.lights.size() == 3)
 	press(world, KEY_ENTER)
 	world.queue_free()

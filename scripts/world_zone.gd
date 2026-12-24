@@ -2,6 +2,18 @@ class_name WorldZone
 extends RefCounted
 ## The spring and its three tributaries share palettes with the standalone stages.
 
+## Which natural colours the shaders use in a zone: "stage_biome" (amber, spire,
+## abyss, fungal) and the grotto share of "stage_ground" (see shaders/air.gdshaderinc).
+const BIOME_MIX := {
+	"amber_wells": [Vector4(1, 0, 0, 0), 0.0], "prism": [Vector4(0, 1, 0, 0), 0.0],
+	"spire": [Vector4(0, 1, 0, 0), 0.0], "frost_tower": [Vector4(0, 1, 0, 0), 0.0],
+	"star_dome": [Vector4(0, 1, 0, 0), 0.0],
+	"abyss": [Vector4(0, 0, 1, 0), 0.0], "void_sanctum": [Vector4(0, 0, 1, 0), 0.0],
+	"fungal": [Vector4(0, 0, 0, 1), 0.0], "spore_shaft": [Vector4(0, 0, 0, 1), 0.0],
+	"grotto": [Vector4.ZERO, 1.0], "rail_depths": [Vector4.ZERO, 1.0],
+	"ruins": [Vector4.ZERO, 0.85], "conduit": [Vector4.ZERO, 0.85],
+}
+
 ## A stage map sets its own themed zones here (see StageDefs) before the level is
 ## built; while it is set, every lookup uses it instead of the big cave's layout.
 static var stage_zones: Array[Dictionary] = []
@@ -70,8 +82,8 @@ static func _palettes() -> Array[Dictionary]:
 			"id": "amber_wells",
 			"name": "琥 珀 砂 井",
 			"rect": Rect2(-124.0, 28.0, 52.0, 68.0),
-			"fog": Color(0.205, 0.155, 0.095),
-			"ambient": Color(0.36, 0.28, 0.18),
+			"fog": Color(0.115, 0.165, 0.215),
+			"ambient": Color(0.33, 0.35, 0.38),
 			"map_color": Color(0.82, 0.58, 0.26, 0.86),
 		},
 		{

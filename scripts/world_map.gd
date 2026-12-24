@@ -1,13 +1,12 @@
 class_name WorldMapOverlay
 extends Control
-## Hollow Knight-style fog-of-war cartographic automap toggled with Tab.
-## Reveals 8x8m world regions as the slime explores, rendering actual carved
-## cavern rooms, rock wall outlines, sunken water lakes, biome tints,
-## discovered Healing Springs, Relic Shrines, and the live pulsing slime marker.
+## The map (Tab): a slab of dark rock in which every hall the slime has seen is a window onto
+## the painting of that part of the cave (shaders/map_rock.gdshader). Over it lie the signs:
+## springs, spirits, tablets, the heart, the way to the goal and the slime itself.
 
 const CELL_SIZE := 8.0
 var world_rect := Rect2(-124.0, -56.0, 368.0, 156.0)
-var map_title := "幽 光 洞 窟  ·  探 索 地 圖"
+var map_title := "幽 光 洞 窟"
 const CaveRoute := preload("res://scripts/cave_route.gd")
 var guide: CaveRoute
 
@@ -20,16 +19,93 @@ var _selected := 0
 var _map_box := Rect2()
 var shrines: Array[Dictionary] = []   # {pos: Vector2, claimed: bool}
 var tablets: Array[Dictionary] = []   # {pos: Vector2, read: bool}
-var story_note := ""
+## Shown under the map: {"fireflies": [[colour, found]...], "orbs": n, "total": n}
+var progress := {}
+## Picture of the goal the golden line leads to, as a KeyPrompts token.
+var goal_token := ""
 var light_points: Array[Vector2] = []
 var heart_pos := Vector2.INF
-var abilities_text := ""
 var _t := 0.0
+var _slab: ColorRect
+var _mat: ShaderMaterial
+var _drawn_from: CaveLevel       # the cave the sheets were made from
+var _bridges: Array[Array] = []  # [cell, kind] of crusts and ferries
+var _middles := {}               # zone id -> [names stand here: sum of cells, count]
+var _fog := Rect2i()
+var _fog_count := -1
 
 
 func _ready() -> void:
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_mat = ShaderMaterial.new()
+	_mat.shader = preload("res://shaders/map_rock.gdshader")
+	_mat.set_shader_parameter("vistas", preload("res://materials/spring_vistas.png"))
+	_slab = ColorRect.new()
+	_slab.material = _mat
+	_slab.show_behind_parent = true
+	_slab.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_slab)
+	_slab.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+
+## The shape of the cave and the painting that belongs to every cell, as small sheets.
+func _survey(cave: CaveLevel) -> void:
+	_drawn_from = cave
+	_bridges.clear()
+	var size_ := Vector2i(cave._w, cave._h)
+	var shape := Image.create(size_.x, size_.y, false, Image.FORMAT_RGBA8)
+	var view := Image.create(size_.x, size_.y, false, Image.FORMAT_RGBA8)
+	var mood := Image.create(size_.x, size_.y, false, Image.FORMAT_RGBA8)
+	for r in size_.y:
+		for c in size_.x:
+			var at := cave.cell_center(c, r)
+			var kind := cave.ch(c, r)
+			var open := 0.0 if cave.solid(c, r) else (0.5 if cave.cut_corner(c, r) >= 0 else 1.0)
+			var slides := 0.0
+			for d: Vector2i in [Vector2i.ZERO, Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
+				if cave.ch(c + d.x, r + d.y) == "=":
+					slides = 1.0
+			shape.set_pixel(c, r, Color(open, 1.0 if kind == "~" else 0.0, slides))
+			if kind in ["_", "-", "|"]:
+				_bridges.append([Vector2i(c, r), kind])
+			var seen_through := CaveBackdrop.vista_of(WorldZone.zone_at(Vector3(at.x, at.y, 0.0)).id)
+			var v: Vector4 = seen_through[0]
+			view.set_pixel(c, r, Color(v.x, v.y, v.z, v.w))
+			mood.set_pixel(c, r, Color(seen_through[1].x, seen_through[1].y, 0.0))
+	_mat.set_shader_parameter("grid", Vector2(size_))
+	_mat.set_shader_parameter("shape", ImageTexture.create_from_image(shape))
+	_mat.set_shader_parameter("view", ImageTexture.create_from_image(view))
+	_mat.set_shader_parameter("mood", ImageTexture.create_from_image(mood))
+	_fog_count = -1
+
+
+## The sheet of what has been seen, a little larger than the map so it can fade out; and the
+## middle of the known part of every zone, for its name.
+func _update_fog(cave: CaveLevel) -> void:
+	_fog_count = visited.size()
+	var first := Vector2i((world_rect.position / CELL_SIZE).floor()) - Vector2i.ONE * 2
+	var last := Vector2i((world_rect.end / CELL_SIZE).ceil()) + Vector2i.ONE * 2
+	_fog = Rect2i(first, last - first)
+	var sheet := Image.create(_fog.size.x, _fog.size.y, false, Image.FORMAT_R8)
+	for key: Vector2i in visited:
+		if _fog.has_point(key):
+			sheet.set_pixel(key.x - first.x, _fog.size.y - 1 - (key.y - first.y), Color.WHITE)
+	_mat.set_shader_parameter("seen", ImageTexture.create_from_image(sheet))
+	var per := CELL_SIZE / CaveLevel.CELL
+	_mat.set_shader_parameter("seen_at", Vector4((first.x * CELL_SIZE - CaveLevel.X0) / CaveLevel.CELL,
+		(CaveLevel.Y_TOP - last.y * CELL_SIZE) / CaveLevel.CELL, _fog.size.x * per, _fog.size.y * per))
+	_middles.clear()
+	for r in cave._h:
+		for c in cave._w:
+			if cave.solid(c, r):
+				continue
+			var at := cave.cell_center(c, r)
+			if _is_world_visited(at.x, at.y):
+				var id: String = WorldZone.zone_at(Vector3(at.x, at.y, 0.0)).id
+				var sum: Array = _middles.get_or_add(id, [Vector2.ZERO, 0])
+				sum[0] += Vector2(at.x, at.y)
+				sum[1] += 1
 
 
 func prepare_travel(pos: Vector3, active: bool) -> void:
@@ -159,38 +235,51 @@ func _draw_filigree(cx: float, y: float, half_w: float, col: Color) -> void:
 	_draw_diamond(Vector2(cx + 16.0, y), 2.5, 2.5, col, true)
 
 
+## The way to the goal: not a line but a stream of lights, running there round soft corners.
+func _draw_way(way: PackedVector2Array) -> void:
+	if way.size() < 2:
+		return
+	for turn in 3:  # cut the corners, three times over
+		var soft := PackedVector2Array([way[0]])
+		for i in way.size() - 1:
+			soft.append(way[i].lerp(way[i + 1], 0.25))
+			soft.append(way[i].lerp(way[i + 1], 0.75))
+		soft.append(way[-1])
+		way = soft
+	draw_polyline(way, Color(0.02, 0.05, 0.08, 0.55), 7.0, true)
+	draw_polyline(way, Color(1.0, 0.80, 0.42, 0.30), 2.0, true)
+	var gone := -fposmod(_t * 26.0, 13.0)
+	for i in way.size() - 1:
+		var long := way[i].distance_to(way[i + 1])
+		while gone + 13.0 <= long:
+			gone += 13.0
+			var p := way[i].lerp(way[i + 1], gone / maxf(long, 0.001))
+			draw_circle(p, 2.3, Color("ffdf9c"), true, -1.0, true)
+		gone -= long
+	PageBack.glow(self, way[-1], 5.0, Color("ffd682"), 0.45 + 0.2 * sin(_t * 3.0))
+	draw_arc(way[-1], 14.0 + sin(_t * 3.0), 0, TAU, 36, Color("ffd682"), 1.8, true)
+
+
 func _draw() -> void:
 	var vp := get_viewport_rect().size
-	# Deep atmospheric twilight-slate backdrop.
-	draw_rect(Rect2(Vector2.ZERO, vp), Color(0.008, 0.016, 0.030, 0.90))
-
 	var box_w := minf(minf(vp.x * 0.84, 1040.0), maxf(120.0,vp.y - 206.0) * world_rect.size.x / world_rect.size.y)
 	var box_h := box_w * (world_rect.size.y / world_rect.size.x)
 	var map_box := Rect2((vp.x - box_w) * 0.5, (vp.y - box_h) * 0.5, box_w, box_h)
 	_map_box = map_box
 
-	# Ornate double-bordered slate tablet frame with corner diamonds.
 	var outer := map_box.grow(18.0)
-	var inner := map_box.grow(12.0)
-	draw_rect(outer, Color(0.018, 0.034, 0.056, 0.96), true)
-	draw_rect(map_box, Color(0.012, 0.024, 0.042, 0.98), true)
-	draw_rect(outer, Color(0.32, 0.68, 0.82, 0.42), false, 1.5)
-	draw_rect(inner, Color(0.45, 0.85, 0.96, 0.62), false, 1.5)
-	for corner in [
-		outer.position,
-		Vector2(outer.end.x, outer.position.y),
-		outer.end,
-		Vector2(outer.position.x, outer.end.y),
-	]:
-		_draw_diamond(corner, 5.0, 5.0, Color(0.58, 0.94, 1.0, 0.85), true)
-
-	# Subtle cartographic grid lines across the map slate.
-	for gx in range(int(world_rect.position.x) + 12, int(world_rect.end.x), 16):
-		var x_px := _world_to_map(float(gx), 0.0, map_box).x
-		draw_line(Vector2(x_px, map_box.position.y), Vector2(x_px, map_box.end.y), Color(0.20, 0.42, 0.55, 0.07), 1.0)
-	for gy in range(int(world_rect.position.y) + 8, int(world_rect.end.y), 16):
-		var y_px := _world_to_map(0.0, float(gy), map_box).y
-		draw_line(Vector2(map_box.position.x, y_px), Vector2(map_box.end.x, y_px), Color(0.20, 0.42, 0.55, 0.07), 1.0)
+	var cave := get_tree().get_first_node_in_group("cave_level") as CaveLevel
+	if cave and cave._w > 0:
+		if cave != _drawn_from:
+			_survey(cave)
+		if visited.size() != _fog_count:
+			_update_fog(cave)
+		var corner := Vector2((world_rect.position.x - CaveLevel.X0) / CaveLevel.CELL, (CaveLevel.Y_TOP - world_rect.end.y) / CaveLevel.CELL)
+		var across := world_rect.size / CaveLevel.CELL
+		_mat.set_shader_parameter("page", vp)
+		_mat.set_shader_parameter("box", Vector4(map_box.position.x, map_box.position.y, map_box.size.x, map_box.size.y))
+		_mat.set_shader_parameter("cells", Vector4(corner.x, corner.y, across.x, across.y))
+		_mat.set_shader_parameter("slime", _world_to_map(player_pos.x, player_pos.y, map_box))
 
 	var font := ThemeDB.fallback_font
 	var cx_mid := map_box.position.x + map_box.size.x * 0.5
@@ -198,99 +287,26 @@ func _draw() -> void:
 		map_title, HORIZONTAL_ALIGNMENT_CENTER, map_box.size.x, 25, Color(0.86, 0.96, 1.0))
 	_draw_filigree(cx_mid, map_box.position.y - 24.0, 165.0, Color(0.48, 0.88, 0.98, 0.80))
 
-	# 1. Soft stone wash over visited 8x8m fog-of-war cells so explored rock mass subtly contrasts unvisited void.
-	var fog_px := Vector2(
-		(CELL_SIZE / world_rect.size.x) * map_box.size.x,
-		(CELL_SIZE / world_rect.size.y) * map_box.size.y
-	)
-	for key: Vector2i in visited.keys():
-		var wx := float(key.x) * CELL_SIZE
-		var wy := float(key.y) * CELL_SIZE
-		var tl := _world_to_map(wx, wy + CELL_SIZE, map_box)
-		var r := Rect2(tl, fog_px + Vector2(0.8, 0.8)).intersection(map_box)
-		if r.size.x > 0.0 and r.size.y > 0.0:
-			var z := WorldZone.zone_at(Vector3(wx + 4.0, wy + 4.0, 0.0))
-			var mc: Color = z.map_color
-			draw_rect(r, Color(mc.r * 0.22, mc.g * 0.24, mc.b * 0.28, 0.45), true)
-
-	# 2. Carve actual explored cave rooms, corridors, water pools, and crisp cavern wall outlines!
-	var cave := get_tree().get_first_node_in_group("cave_level") as CaveLevel
-	var biome_centers := {}  # zone_id -> Vector2 sum
-	var biome_counts := {}   # zone_id -> int
-	if cave and cave._w > 0 and cave._h > 0:
-		var tcell := CaveLevel.CELL
-		var cell_sz := Vector2(
-			(tcell / world_rect.size.x) * map_box.size.x,
-			(tcell / world_rect.size.y) * map_box.size.y
-		)
-		for r_idx in cave._h:
-			var wy_top := CaveLevel.Y_TOP - float(r_idx) * tcell
-			var wy_c := wy_top - tcell * 0.5
-			for c_idx in cave._w:
-				var wx_left := CaveLevel.X0 + float(c_idx) * tcell
-				var wx_c := wx_left + tcell * 0.5
-				if not _is_world_visited(wx_c, wy_c):
-					continue
-				if cave.solid(c_idx, r_idx):
-					continue
-				var tile := cave.ch(c_idx, r_idx)
-				var zone := WorldZone.zone_at(Vector3(wx_c, wy_c, 0.0))
-				var zid: String = zone.id
-				biome_centers[zid] = biome_centers.get(zid, Vector2.ZERO) + Vector2(wx_c, wy_c)
-				biome_counts[zid] = int(biome_counts.get(zid, 0)) + 1
-
-				var tl := _world_to_map(wx_left, wy_top, map_box)
-				var rect := Rect2(tl, cell_sz + Vector2(0.75, 0.75))
-				var cut := cave.cut_corner(c_idx, r_idx)
-				if cut >= 0:
-					# Slope: paint the open half and stroke the diagonal.
-					var sc: Color = zone.map_color
-					var pts := [tl, tl + Vector2(cell_sz.x, 0.0), tl + cell_sz, tl + Vector2(0.0, cell_sz.y)]
-					draw_colored_polygon(PackedVector2Array([pts[cut], pts[(cut + 1) % 4], pts[(cut + 3) % 4]]),
-						Color(sc.r * 0.88, sc.g * 0.90, sc.b * 0.95, 0.88))
-					draw_line(pts[(cut + 1) % 4], pts[(cut + 3) % 4], Color(0.68, 0.94, 1.0, 0.86), 1.7)
-					continue
-				if tile == "~":
-					# Bioluminescent sunken lake cell.
-					draw_rect(rect, Color(0.18, 0.80, 0.92, 0.92), true)
-					if cave.ch(c_idx, r_idx - 1) != "~":
-						draw_line(tl, tl + Vector2(cell_sz.x, 0.0), Color(0.62, 1.0, 1.0, 0.95), 1.6)
+	# Crusts that break and ferries: too thin for the rock's own outline.
+	var cell_sz := CaveLevel.CELL / world_rect.size.x * map_box.size.x
+	if cave:
+		for b: Array in _bridges:
+			var mid := cave.cell_center(b[0].x, b[0].y)
+			if _is_world_visited(mid.x, mid.y):
+				var on := _world_to_map(mid.x, mid.y, map_box)
+				if b[1] == "_":
+					draw_line(on + Vector2(-0.5, -0.4) * cell_sz, on + Vector2(0.5, -0.4) * cell_sz, Color(0.80, 0.98, 1.0, 0.9), 1.8, true)
+				elif b[1] == "|":
+					draw_circle(on, 1.4, Color(0.70, 1.0, 0.97, 0.8), true, -1.0, true)
 				else:
-					var zcol: Color = zone.map_color
-					draw_rect(rect, Color(zcol.r * 0.88, zcol.g * 0.90, zcol.b * 0.95, 0.88), true)
-					if tile == "_":
-						draw_line(tl + Vector2(0.4, 0.8), tl + Vector2(cell_sz.x - 0.4, 0.8), Color(0.75, 0.98, 1.0, 0.95), 1.8)
-					elif tile == "-" or tile == "|":
-						draw_rect(Rect2(tl + Vector2(-cell_sz.x * 0.4, cell_sz.y * 0.25), Vector2(cell_sz.x * 1.8, maxf(cell_sz.y * 0.5, 2.0))), Color(0.45, 1.0, 0.95, 0.95), true)
-
-				# Crisp cartographic wall strokes wherever open cavern air meets solid stone!
-				var wall_col := Color(0.68, 0.94, 1.0, 0.86)
-				var slick_col := Color(0.45, 1.0, 1.0, 0.98)
-				if cave.solid(c_idx, r_idx - 1):
-					var c_up := slick_col if cave.ch(c_idx, r_idx - 1) == "=" else wall_col
-					draw_line(tl, tl + Vector2(cell_sz.x + 0.6, 0.0), c_up, 1.7)
-				if cave.solid(c_idx, r_idx + 1):
-					var c_dn := slick_col if cave.ch(c_idx, r_idx + 1) == "=" else wall_col
-					draw_line(tl + Vector2(0.0, cell_sz.y), tl + Vector2(cell_sz.x + 0.6, cell_sz.y), c_dn, 1.7)
-				if cave.solid(c_idx - 1, r_idx):
-					var c_lt := slick_col if cave.ch(c_idx - 1, r_idx) == "=" else wall_col
-					draw_line(tl, tl + Vector2(0.0, cell_sz.y + 0.6), c_lt, 1.7)
-				if cave.solid(c_idx + 1, r_idx):
-					var c_rt := slick_col if cave.ch(c_idx + 1, r_idx) == "=" else wall_col
-					draw_line(tl + Vector2(cell_sz.x, 0.0), tl + Vector2(cell_sz.x, cell_sz.y + 0.6), c_rt, 1.7)
+					draw_line(on + Vector2(-0.8, 0.0) * cell_sz, on + Vector2(0.8, 0.0) * cell_sz, Color(0.55, 1.0, 0.95, 0.9), 3.0, true)
 
 	if guide and not guide.route.is_empty():
 		var line := PackedVector2Array()
 		for point in guide.route:
 			line.append(_world_to_map(point.x, point.y, map_box))
-		if line.size() > 1:
-			draw_polyline(line, Color("142138"), 6.0, true)
-			draw_polyline(line, Color("ffd682"), 2.4, true)
-			draw_circle(line[int(_t * 9) % line.size()], 3.5, Color.WHITE)
-		draw_arc(line[-1], 13, 0, TAU, 32, Color("ffd682"), 2.0, true)
-		draw_string(font, Vector2(map_box.position.x, map_box.position.y - 76),
-			"金線指引  ·  %s     G  切換目標" % guide.caption,
-			HORIZONTAL_ALIGNMENT_CENTER, map_box.size.x, 17, Color("ffd682"))
+		_draw_way(line)
+		KeyPrompts.draw_keys(self, Vector2(map_box.end.x - 90.0, map_box.position.y - 44.0), [goal_token, "G"], 1.0, _t)
 		for cells in guide.gates.values():
 			for cell in cells:
 				var world := cave.cell_center(cell.x,cell.y)
@@ -301,33 +317,35 @@ func _draw() -> void:
 	# 3. Biome labels placed cleanly at the centroid of discovered chambers in each biome.
 	for z in WorldZone.get_zones():
 		var zid: String = z.id
-		var cnt: int = int(biome_counts.get(zid, 0))
-		if cnt > 0:
-			var avg_w: Vector2 = biome_centers[zid] / float(cnt)
+		if _middles.has(zid):
+			var avg_w: Vector2 = _middles[zid][0] / float(_middles[zid][1])
 			var center := _world_to_map(avg_w.x, avg_w.y, map_box)
 			if zid == "crossroads":
 				center.y -= 22.0
 			elif zid == "star_dome":
 				center.y -= 12.0
 			var label_pos := center + Vector2(-70.0, 5.0)
-			draw_string_outline(font, label_pos, z.name, HORIZONTAL_ALIGNMENT_CENTER, 140.0, 13, 4, Color(0.01, 0.03, 0.06, 0.92))
-			draw_string(font, label_pos, z.name, HORIZONTAL_ALIGNMENT_CENTER, 140.0, 13, Color(0.94, 0.98, 1.0, 0.95))
+			draw_string_outline(font, label_pos, z.name, HORIZONTAL_ALIGNMENT_CENTER, 140.0, 14, 7, Color(0.01, 0.04, 0.07, 0.62))
+			draw_string(font, label_pos, z.name, HORIZONTAL_ALIGNMENT_CENTER, 140.0, 14, Color(0.94, 0.98, 1.0, 0.95))
 
-	# 4. Discovered Healing Springs (warm golden-jade sanctuary icons with soft aura).
+	# 4. Springs: a drop over its ring of water.
 	for b in benches:
 		var bp: Vector2 = b.pos
 		if _is_world_visited(bp.x, bp.y) or lit_springs.has(b.id):
 			var mp := _world_to_map(bp.x, bp.y, map_box)
-			if lit_springs.has(b.id):
-				draw_arc(mp, 10, 0, TAU, 32, Color("ffd88b"), 1.8, true)
-			draw_circle(mp, 9.5, Color(0.95, 0.85, 0.42, 0.24))
-			draw_rect(Rect2(mp - Vector2(5.0, 5.0), Vector2(10.0, 10.0)), Color(1.0, 0.84, 0.40), true)
-			draw_rect(Rect2(mp - Vector2(5.0, 5.0), Vector2(10.0, 10.0)), Color(0.08, 0.06, 0.02), false, 1.6)
+			var lit: bool = lit_springs.has(b.id)
+			var ink := Color("ffe2a0") if lit else Color(0.62, 0.86, 0.92)
+			if lit:
+				PageBack.glow(self, mp, 5.0, Color("ffcf7a"), 0.55 + 0.12 * sin(_t * 2.0 + bp.x))
+			draw_set_transform(mp + Vector2(0.0, 5.0), 0.0, Vector2(1.0, 0.36))
+			draw_arc(Vector2.ZERO, 9.0, 0.0, TAU, 32, Color(ink, 0.9), 1.6, true)
+			draw_set_transform(Vector2.ZERO)
+			OrbPips.petal(self, mp + Vector2(0.0, 4.0), Vector2.UP, 14.0, 4.2, Color(ink, 0.95 if lit else 0.35), ink, 1.2)
 
 	for point in light_points:
 		var spot := _world_to_map(point.x, point.y, map_box)
-		draw_circle(spot, 6.0, Color(1, 0.77, 0.3, 0.25))
-		draw_circle(spot, 2.6, Color("ffdb84"))
+		PageBack.glow(self, spot, 2.4, Color("ffc864"), 0.5)
+		OrbPips.lotus(self, spot, 0.9, 4.6, Color("ffdb84"), true)
 
 	# Unvisited shrines remain visible through the fog.
 	for sh in shrines:
@@ -335,14 +353,13 @@ func _draw() -> void:
 		if not sh.claimed or _is_world_visited(sp.x, sp.y):
 			var mp := _world_to_map(sp.x, sp.y, map_box)
 			if not sh.claimed:
-				draw_circle(mp, 11.0, Color(0.40, 0.95, 1.0, 0.25))
+				PageBack.glow(self, mp, 4.5, sh.color, 0.55)
 			var col: Color = Color(0.45, 0.62, 0.68) if sh.claimed else sh.color
 			if not sh.claimed:
-				var label_pos := mp + Vector2(-36, -14)
+				var label_pos := mp + Vector2(-36, -16)
 				draw_string_outline(font, label_pos, sh.name, HORIZONTAL_ALIGNMENT_CENTER, 72, 15, 5, Color("081323"))
 				draw_string(font, label_pos, sh.name, HORIZONTAL_ALIGNMENT_CENTER, 72, 15, col)
-			_draw_diamond(mp, 7.5, 7.5, col, true)
-			_draw_diamond(mp, 7.5, 7.5, Color(0.04, 0.10, 0.14), false, 1.4)
+			Glyphs.draw(self, "firefly", mp, 9.0, col, _t)
 
 	# 5b. Discovered Ancient Lore Tablets (upright glowing rune steles).
 	for tb in tablets:
@@ -351,40 +368,38 @@ func _draw() -> void:
 			var mp := _world_to_map(tp.x, tp.y, map_box)
 			var is_rd: bool = bool(tb.read)
 			if not is_rd:
-				draw_circle(mp, 7.5, Color(0.76, 0.88, 1.0, 0.22))
-			var col := Color(0.58, 0.74, 0.86, 0.92) if is_rd else Color(0.86, 0.95, 1.0, 1.0)
-			draw_rect(Rect2(mp - Vector2(3.0, 5.2), Vector2(6.0, 10.4)), col, true)
-			draw_rect(Rect2(mp - Vector2(3.0, 5.2), Vector2(6.0, 10.4)), Color(0.05, 0.10, 0.16), false, 1.2)
+				PageBack.glow(self, mp, 3.0, Color(0.76, 0.88, 1.0), 0.4)
+			var col := Color(0.58, 0.74, 0.86, 0.85) if is_rd else Color(0.86, 0.95, 1.0, 1.0)
+			# A leaning stone with its spiral.
+			draw_colored_polygon(PackedVector2Array([mp + Vector2(-3.8, 5.0), mp + Vector2(-3.2, -4.0), mp + Vector2(0.4, -6.4), mp + Vector2(3.4, -4.4), mp + Vector2(3.8, 5.0)]), Color(col, 0.75))
+			draw_arc(mp + Vector2(0.0, -0.8), 1.9, 0.0, TAU * 0.8, 14, Color(0.04, 0.12, 0.18), 1.1, true)
 
 	# 5c. Discovered Leyline Heart (radiant four-pointed star-prism at the deepest sanctum).
 	if heart_pos != Vector2.INF:
 		var hp := _world_to_map(heart_pos.x, heart_pos.y, map_box)
-		var hpulse := 12.0 + sin(_t * 3.6) * 2.5
-		draw_circle(hp, hpulse, Color(0.98, 0.86, 0.48, 0.28))
-		_draw_diamond(hp, 9.5, 4.5, Color(1.0, 0.88, 0.48, 0.96), true)
-		_draw_diamond(hp, 4.5, 9.5, Color(0.56, 0.98, 1.0, 0.98), true)
-		_draw_diamond(hp, 3.8, 3.8, Color(1.0, 0.99, 0.92, 1.0), true)
+		PageBack.glow(self, hp, 6.0 + sin(_t * 2.2), Color(1.0, 0.84, 0.46), 0.6)
+		for i in 8:
+			var dir := Vector2.from_angle(TAU * i / 8.0 - PI * 0.5 + _t * 0.1)
+			OrbPips.petal(self, hp + dir * 1.5, dir, 11.0, 2.8, Color(1.0, 0.90, 0.60, 0.45), Color(1.0, 0.94, 0.76, 0.95), 1.1)
+		draw_circle(hp, 2.2, Color(1.0, 0.98, 0.90), true, -1.0, true)
 
 	# 6. Live pulsing emerald slime player marker!
 	var pp := _world_to_map(player_pos.x, player_pos.y, map_box)
-	var pulse := 6.5 + sin(_t * 5.5) * 2.2
-	draw_circle(pp, pulse + 4.0, Color(0.28, 1.0, 0.65, 0.28))
-	draw_circle(pp, 5.5, Color(0.42, 1.0, 0.72, 1.0))
-	draw_circle(pp, 2.2, Color(0.92, 1.0, 0.96, 1.0))
+	var ring := fmod(_t * 0.55, 1.0)
+	draw_arc(pp, 8.0 + 20.0 * ring, 0.0, TAU, 40, Color(0.42, 1.0, 0.72, 0.65 * (1.0 - ring)), 1.6, true)
+	PageBack.slime(self, pp + Vector2(0.0, -1.0 - absf(sin(_t * 2.6)) * 2.0), 10.5, 1.0, 0.6)
 
-	# 7. Ornate footer legend + unlocked abilities.
+	# 7. Footer: the journey so far, or the springs one can travel to.
 	_draw_filigree(cx_mid, outer.end.y + 14.0, 210.0, Color(0.42, 0.78, 0.90, 0.55))
-	var foot_y := outer.end.y + 36.0
-	var note := story_note
+	var foot := Vector2(cx_mid, outer.end.y + 46.0)
 	if not _destinations.is_empty():
 		var point: Vector2 = destination().pos
 		var spot := _world_to_map(point.x, point.y, map_box)
 		draw_arc(spot, 16 + sin(_t * 4), 0, TAU, 40, Color.WHITE, 2.0, true)
 		draw_dashed_line(pp, spot, Color(1, 0.88, 0.45, 0.65), 1.5, 6)
-		note = "泉脈之旅   ‹  %s  ›    %d / %d     ·     ← → 選擇，Enter 傳送，或點擊金環" % [destination().name, _selected + 1, _destinations.size()]
-	draw_string(font, Vector2(map_box.position.x, foot_y + 30.0),
-		note, HORIZONTAL_ALIGNMENT_CENTER, map_box.size.x, 17, Color("ffdb91"))
-	draw_string(font, Vector2(map_box.position.x, foot_y),
-		"● 史萊姆   ■ 癒光靈泉   ◆ 泉螢祭壇   ▮ 古石碑   ✦ 地脈之心   ≈ 水域     |     已獲能力：%s     (Tab 關閉)" % [
-			abilities_text if abilities_text != "" else "無"
-		], HORIZONTAL_ALIGNMENT_CENTER, map_box.size.x, 14, Color(0.78, 0.90, 0.96, 0.92))
+		KeyPrompts.draw_keys(self, foot, ["left", "=  %s  " % destination().name, "right", ">", "Enter"], 1.0, _t)
+	elif not progress.is_empty():
+		var row: Array = []
+		for f: Array in progress.fireflies:
+			row.append("@firefly#" + ((f[0] as Color) if f[1] else Color("3c5568")).to_html(false))
+		KeyPrompts.draw_keys(self, foot, row + ["=    ", "@orb#ffdb84", "=%d / %d" % [progress.orbs, progress.total]], 1.0, _t)
