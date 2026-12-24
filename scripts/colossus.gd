@@ -62,6 +62,8 @@ func _ready() -> void:
 	body.mesh = quad
 	body.material_override = _mat
 	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Mirrored here and only once: a mirrored node that is moved every frame comes back turned over.
+	body.scale.x = heading
 	add_child(body)
 	var cam := get_viewport().get_camera_3d()
 	_home = Vector2(cam.global_position.x, cam.global_position.y) if cam else Vector2.ZERO
@@ -104,4 +106,4 @@ func _place(cam: Camera3D) -> void:
 	var seen := Vector3(follow.x + x, follow.y + 4.5 + 1.6 * sin(k * PI), DEPTH)
 	var near := (eye.z - PLANE) / (eye.z - DEPTH)
 	global_position = eye.lerp(seen, near)
-	scale = Vector3(heading, 1.0, 1.0) * near
+	scale = Vector3.ONE * near

@@ -10,6 +10,7 @@ var world: Node
 var player: Player
 var cave: CaveLevel
 var game: Node
+var flips: Node
 var shots := false
 var failed := false
 var frames := 0
@@ -156,6 +157,8 @@ func run() -> void:
 	game.stage_index = 0
 	world = load("res://scenes/stage.tscn").instantiate()
 	root.add_child(world)
+	flips = load("res://tools/flip_watch.gd").new()
+	root.add_child(flips)
 	await physics_frame
 	await physics_frame
 	player = world.player
@@ -299,6 +302,7 @@ func second_half(seal: Node, portal: Node) -> void:
 
 
 func finish() -> void:
+	check(flips.found.is_empty(), "turns over every frame: %s" % [flips.found.keys()])
 	print("FAILED" if failed else "PASSED  %.0f s of play, %d of %d orbs" % [world.time, world.orbs_got, world.orbs_total])
 	world.queue_free()
 	await process_frame

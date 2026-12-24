@@ -13,6 +13,7 @@ var number := 0
 var part := 0
 var trace := false  # --trace prints the path
 var time_limit := 55000
+var flips: Node
 
 
 func _process(_delta: float) -> bool:
@@ -206,6 +207,8 @@ func begin(n: int, p: int) -> void:
 	game.stage_index = n - 1
 	world = load("res://scenes/stage.tscn").instantiate()
 	root.add_child(world)
+	flips = load("res://tools/flip_watch.gd").new()
+	root.add_child(flips)
 	await physics_frame
 	await physics_frame
 	player = world.player
@@ -220,6 +223,7 @@ func begin(n: int, p: int) -> void:
 
 
 func end() -> void:
+	check(flips.found.is_empty(), "turns over every frame: %s" % [flips.found.keys()])
 	print("FAILED" if failed else "PASSED  stage %d part %d, %.0f s of play, %d orbs" % [number, part, world.time, world.orbs_got])
 	if world:
 		world.queue_free()

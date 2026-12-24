@@ -23,7 +23,7 @@ static func pass_by(parent: Node, from: Vector3, toward: float, which: int, seco
 	s.heading = signf(toward) if toward != 0.0 else 1.0
 	s._life = seconds
 	s._from = from
-	s.scale = Vector3(s.heading * size, size, size)
+	s.scale = Vector3.ONE * size
 	parent.add_child(s)
 	s.global_position = from
 	return s
@@ -42,6 +42,7 @@ func _ready() -> void:
 	body.mesh = quad
 	body.material_override = _mat
 	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	body.scale.x = heading  # not on the node itself: that one is moved every frame, and would turn over
 	add_child(body)
 
 	var player := get_tree().get_first_node_in_group("player")

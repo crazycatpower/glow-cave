@@ -8,6 +8,7 @@ const TINTS: Array[Color] = [Color("a8f5e5"), Color("63d8ff"), Color("ffcf7a"), 
 const PROLOGUE := 0
 const CAVE := 9
 const ENDING_LENGTH := 24.0
+const MELT := 0.9  # the ending dissolves into the lit cave, then the path comes out of it
 
 var at := 1
 var _game: Node
@@ -16,6 +17,8 @@ var _hop := 1.0
 var _refuse := 0.0
 var _leaving := -1.0
 var _ending := -1.0
+var _melting := -1.0
+var _path_since := 0.0
 var _rung := 0
 var _swimmers := 0   # how many have crossed the page
 var _next_swim := 3.0
@@ -89,13 +92,21 @@ func _process(delta: float) -> void:
 	_let_swim(delta)
 	var home := _place(at) + Vector2(0.0, -62.0)
 	_slime = home if elapsed < 0.1 else _slime.lerp(home, 1.0 - exp(-9.0 * delta))
+	if _melting >= 0.0:
+		_melting += delta
+		if _melting >= MELT and _ending >= 0.0:
+			_ending = -1.0
+			_path_since = elapsed
+		if _melting >= MELT * 2.0:
+			_melting = -1.0
+		self_modulate.a = absf(cos(clampf(_melting / MELT, 0.0, 2.0) * PI * 0.5)) if _melting >= 0.0 else 1.0
 	if _ending >= 0.0:
 		_ending += delta
 		while _rung < 8 and _ending > 1.0 + _rung * 0.35:
 			get_node("/root/SFX").play_orb_chime(_rung)
 			_rung += 1
-		if _ending > ENDING_LENGTH:
-			_ending = -1.0
+		if _ending > ENDING_LENGTH - MELT and _melting < 0.0:
+			_melting = 0.0
 		return
 	if _leaving >= 0.0:
 		_leaving += delta
@@ -143,8 +154,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	var key: Key = event.physical_keycode
 	if _ending >= 0.0:
-		if key in [KEY_ENTER, KEY_KP_ENTER, KEY_ESCAPE] and _ending > 1.0:
-			_ending = -1.0
+		if key in [KEY_ENTER, KEY_KP_ENTER, KEY_ESCAPE] and _ending > 1.0 and _melting < 0.0:
+			_melting = 0.0
 		return
 	if _leaving >= 0.0:
 		return
@@ -162,7 +173,7 @@ func _draw() -> void:
 	var won: bool = _game.is_cleared(StageDefs.count() - 1)
 	var warm := 0.0
 	if _ending >= 0.0:
-		warm = smoothstep(4.6, 8.0, _ending)
+		warm = maxf(smoothstep(4.6, 8.0, _ending), smoothstep(0.0, MELT, _melting) if won else 0.0)
 	elif won:
 		warm = 1.0
 	_cave(size * 0.5, size.y * 0.5 + 200.0, warm)
@@ -177,7 +188,7 @@ func _draw() -> void:
 
 
 func _draw_path() -> void:
-	PageBack.crest(self, Vector2(size.x * 0.5, size.y * 0.20), heading.replace(" ", ""), 62, GOLD, elapsed)
+	PageBack.crest(self, Vector2(size.x * 0.5, size.y * 0.20), heading.replace(" ", ""), 62, GOLD, elapsed - _path_since)
 	for i in CAVE:
 		var a := _place(i)
 		var b := _place(i + 1)
